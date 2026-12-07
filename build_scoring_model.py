@@ -7,13 +7,13 @@ from datetime import datetime
 from pathlib import Path
 import openpyxl
 
-SOURCE = Path(r"C:/Users/Owner/Desktop/多维数据比较1120.xlsx")
+SOURCE = Path(r"C:/Users/Owner/Desktop/多维数据比较1204.xlsx")
 HOLDINGS_Q3_SOURCE = Path(r"C:/Users/Owner/Desktop/周报/重仓持股26Q3.xlsx")
 HOLDINGS_Q2_SOURCE = Path(r"C:/Users/Owner/Desktop/每周更新/二季度机构重仓股持仓汇总.xlsx")  # 原重仓持股26Q2.xlsx已删除，此为同源替代（2026二季，表头结构一致）
 HOLDINGS_DATABASE = Path(r"C:/Users/Owner/Desktop/周报/主动偏股基金数据库_2026Q3.xlsx")
-RECENT_IPO_SOURCE = Path(r"C:/Users/Owner/WorkBuddy/2026-10-26-13-16-06/recent_ipos_20261120.csv")
-OUTPUT = Path(r"C:/Users/Owner/Desktop/周报/行业比较与个股筛选模型_20261120.html")
-ASOF = datetime(2026, 11, 20)
+RECENT_IPO_SOURCE = Path(r"C:/Users/Owner/WorkBuddy/2026-10-26-13-16-06/recent_ipos_20261204.csv")
+OUTPUT = Path(r"C:/Users/Owner/Desktop/周报/行业比较与个股筛选模型_20261204.html")
+ASOF = datetime(2026, 12, 4)
 PB_INDUSTRIES = {"银行", "非银金融", "房地产"}
 
 
@@ -170,8 +170,15 @@ def unpack(row, level, parent=None):
     growth_all = [num(row[24]) if num(row[14]) is not None and num(row[14]) > 0 else None,
                   growth27,
                   num(row[26]) if num(row[16]) is not None and num(row[16]) > 0 else None]
+    _rh = [v for v in roe[:5] if v is not None]
+    roe_z = None
+    if roe[6] is not None and len(_rh) >= 3:
+        _m = sum(_rh) / len(_rh)
+        _sd = (sum((v - _m) ** 2 for v in _rh) / len(_rh)) ** 0.5
+        roe_z = (roe[6] - _m) / _sd if _sd > 1e-9 else None
     item = {
         "code": code, "name": name, "level": level, "industry": industry, "subindustry": str(row[3] or ""),
+        "roeZ": roe_z, "dps25": num(row[54]), "price": num(row[5]),
         "marketCap": num(row[4]), "week": num(row[6]), "month": num(row[7]), "ytd": num(row[8]), "since924": num(row[9]),
         "eps": eps, "eps27": eps[6], "epsGrowth": growth27, "epsGrowthAll": growth_all, "epsRev": revision(row[19], row[20]),
         "epsStreak": weekly_streak(row[19], row[20], row[21], row[22]),
@@ -181,7 +188,7 @@ def unpack(row, level, parent=None):
         "roeStreak": weekly_streak(row[41], row[42], row[43], row[44]),
         "cycle": cycle, "method": method, "valPct": val_pct, "pePct": pe_pct, "pbPct": pb_pct,
         "pe26": pe26, "pe27": pe27, "pe28": pe28, "pb27": num(row[47]), "valMultiple": val_multiple,
-        "valPass": val_pct is not None and 0 <= val_pct < 50 and val_multiple is not None and val_multiple > 0,
+        "valPass": ((pe_pct is not None and 0 <= pe_pct < 50) or (pb_pct is not None and 0 <= pb_pct < 50)) if (pe_pct is not None or pb_pct is not None) else False,
         "staticYield": num(row[53]), "yield27": pct(row[62]), "payouts": [pct(row[55]), pct(row[56]), pct(row[57])],
         "stable": str(row[60] or ""), "coverage": num(row[64]), "unlockDate": unlock_date.strftime("%Y-%m-%d") if unlock_date else "",
         "unlockRatio": unlock_ratio, "unlockAmount": unlock_amount,
@@ -195,6 +202,10 @@ def unpack(row, level, parent=None):
 industries = [unpack(list(head_rows[r - 1]), "L1" if r <= 50 else "L2") for r in range(20, 185)]
 # 剔除一级"综合"行业：行业间可比性差（成分混杂），不参与任何行业口径评分与展示
 industries = [x for x in industries if not (x["level"] == "L1" and x["name"] == "综合")]
+# 2026-12-07用户指定：数据完全缺失（ROE路径八点全为0/空）的行业直接剔除（多为成分股清空后的空壳二级行业）
+_ind_before = len(industries)
+industries = [x for x in industries if not all(v is None or abs(v) < 1e-9 for v in x["roe"])]
+print(f"[universe] 数据全缺失行业剔除{_ind_before - len(industries)}个，剩余{len(industries)}个")
 stocks = []
 for row in ws.iter_rows(min_row=185, max_col=68, values_only=True):
     if str(row[0] or "").endswith((".SH", ".SZ", ".BJ")):
@@ -202,12 +213,111 @@ for row in ws.iter_rows(min_row=185, max_col=68, values_only=True):
 del head_rows
 wb.close()
 
-# iFinD新股上市日期：剔除截至2026-11-13上市未满一年的标的，避免短历史估值分位失真。
+# 2026-12-07用户指定：总市值50亿元以下标的全部剔除，不参与任何评分、统计与展示
+_cap_before = len(stocks)
+stocks = [s for s in stocks if (s["marketCap"] or 0) >= 50]
+_cap_removed = _cap_before - len(stocks)
+# 2026-12-07用户指定：盈利数据完全缺失（ROE路径2021—2028E八点全为0/空，即无历史也无预测）的标的直接剔除
+_nodata_before = len(stocks)
+stocks = [s for s in stocks if not all(v is None or abs(v) < 1e-9 for v in s["roe"])]
+print(f"[universe] 市值<50亿剔除{_cap_removed}只，盈利数据全缺失剔除{_nodata_before - len(stocks)}只，剩余{len(stocks)}只")
+print(f"[cap-filter] 总市值≥50亿：{_cap_before}→{len(stocks)}只（剔除{_cap_before - len(stocks)}只）")
+
+# ---------- 价格分重构：长期底部四因子（2026-12-07用户指定，未经回测）----------
+# 40%牛市记忆（前复权月线最高点落在2015/2018H1/2021牛市窗口）+20%距历史高点回撤（越深越好）
+# +20%近5年复权累计收益（越低越好，上市不足5年计中性50）+20%924以来涨跌幅（仅负收益计跌幅分位）
+# 数据源：东方财富/腾讯公开行情（前复权；北交所不复权日线），月收盘价截至数据截面日
+BOTTOM_CACHE = Path(__file__).parent / "bottomprice_20261204.csv"
+bottom_map = {}
+with BOTTOM_CACHE.open("r", encoding="utf-8-sig", newline="") as f:
+    for row in csv.DictReader(f):
+        _dd, _r5 = row["drawdownPct"], row["ret5yPct"]
+        bottom_map[row["code"].split(".")[0]] = (row["peakDate"],
+                                                 abs(float(_dd)) if _dd else None,
+                                                 float(_r5) if _r5 else None)
+for s in stocks:
+    pk, dd, r5 = bottom_map.get(s["code"].split(".")[0], ("", None, None))
+    s["peakDate"] = pk
+    s["drawdown"] = dd
+    s["ret5y"] = r5
+    s["bullTop"] = 100 if (pk[:4] in ("2015", "2021") or "2018-01" <= pk <= "2018-06-30") else 0
+_bottom_miss = sum(1 for s in stocks if s["peakDate"] == "" and (s["marketCap"] or 0) >= 50)
+print(f"[bottom] 行情覆盖缺失（计中性）{_bottom_miss}只")
+
+# ---------- 盈利质量：ROE历史位置(60%) + 现金分红覆盖(40%)（2026-12-07用户指定，未经回测）----------
+# 覆盖 = TTM经营现金流(FCF=OCF−购建固定资产等资本开支) ÷ 分红总额（25年DPS×总股本，总股本=总市值/股价）
+# 数据源：东方财富 F10 现金流量表（G/B/I/S 专用报表回落），TTM=本期累计+上年年报−上年同期累计
+OCF_CACHE = Path(__file__).parent / "ocf_fcf_20261204.csv"
+ocf_map = {}
+with OCF_CACHE.open("r", encoding="utf-8-sig", newline="") as f:
+    for row in csv.DictReader(f):
+        _o = float(row["ttmOCF"]) if row["ttmOCF"] else None
+        _c = float(row["ttmCapex"]) if row["ttmCapex"] else None
+        ocf_map[row["code"]] = (_o, _c)
+for s in stocks:
+    _o, _c = ocf_map.get(s["code"].split(".")[0], (None, None))
+    s["ttmOCF"], s["ttmCapex"] = _o, _c
+    s["ocfDiv"] = s["fcfDiv"] = None
+    s["coverageEff"] = None  # 红利硬门槛用的有效分红覆盖（%）：优先FCF/分红、缺失回退OCF/分红；源表coverage列金融股为0不可用
+    if _o is not None and s["dps25"] and s["dps25"] > 0 and s["marketCap"] and s["price"]:
+        _div = s["dps25"] * (s["marketCap"] / s["price"])  # 亿元
+        if _div > 0:
+            s["ocfDiv"] = _o / _div
+            s["fcfDiv"] = (_o - _c) / _div if _c is not None else None
+            _eff = s["fcfDiv"] if s["fcfDiv"] is not None else s["ocfDiv"]
+            s["coverageEff"] = _eff * 100 if _eff is not None else None
+_ocf_miss = sum(1 for s in stocks if s["level"] == "stock" and s["ocfDiv"] is None)
+_fcf_miss = sum(1 for s in stocks if s["level"] == "stock" and s["fcfDiv"] is None)
+print(f"[quality] OCF/分红覆盖缺失{_ocf_miss}只、FCF/分红覆盖缺失{_fcf_miss}只（均计中性50）")
+
+# ---------- 盈利稳定性（2026-12-07用户指定，未经回测）：近7年净利润为正年数 + 变异系数 ----------
+# 数据源：东方财富F10利润表（G/B/I/S回落），2019-2025年报归母净利润；年数<4计中性
+NP_CACHE = Path(__file__).parent / "np_hist_20261204.csv"
+np_map = {}
+with NP_CACHE.open("r", encoding="utf-8-sig", newline="") as f:
+    for row in csv.DictReader(f):
+        _cv = float(row["npCv"]) if row["npCv"] else None
+        np_map[row["code"]] = (int(row["posYears"]), _cv)
+for s in stocks:
+    pos, cv = np_map.get(s["code"].split(".")[0], (None, None))
+    if pos is not None and pos == 0 and cv is None:
+        pos = pos  # 全亏样本：年数有效，cv缺失中性
+    s["npPosYears"], s["npCv"] = pos, cv
+
+# 行业层面四因子：成分股总市值加权聚合（牛市记忆=成分股占比%）
+_ind_agg = {}
+for s in stocks:
+    dd, r5, mc = s["drawdown"], s["ret5y"], (s["marketCap"] or 0)
+    for lv, nm in (("L1", s["industry"]), ("L2", s["subindustry"])):
+        if not nm:
+            continue
+        a = _ind_agg.setdefault((lv, nm), [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])  # ddW ddS r5W r5S bullMc totMc
+        a[5] += mc
+        if s["bullTop"]:
+            a[4] += mc
+        if dd is not None and mc:
+            a[0] += mc
+            a[1] += dd * mc
+        if r5 is not None and mc:
+            a[2] += mc
+            a[3] += r5 * mc
+for x in industries:
+    a = _ind_agg.get((x["level"], x["name"]))
+    if a and a[5] > 0:
+        x["drawdown"] = round(a[1] / a[0], 2) if a[0] > 0 else None
+        x["ret5y"] = round(a[3] / a[2], 2) if a[2] > 0 else None
+        x["bullTop"] = round(a[4] / a[5] * 100, 1)
+    else:
+        x["drawdown"], x["ret5y"], x["bullTop"] = None, None, 0.0
+    x["peakDate"] = ""
+print("[bottom] 行业四因子聚合完成")
+
+# iFinD新股上市日期：剔除截至数据截面日上市未满一年的标的，避免短历史估值分位失真。
 recent_ipos = {}
 with RECENT_IPO_SOURCE.open("r", encoding="utf-8-sig", newline="") as f:
     for row in csv.DictReader(f):
         d = datetime.strptime(row["新股上市日期"], "%Y%m%d")
-        if datetime(2025, 11, 20) < d <= ASOF:
+        if ASOF.replace(year=ASOF.year - 1) < d <= ASOF:
             recent_ipos[row["股票代码"]] = d
 for s in stocks:
     d = recent_ipos.get(s["code"])
@@ -229,37 +339,15 @@ for x in industries:
 
 industry_yield = {x["name"]: x["staticYield"] for x in industries if x["level"] == "L1"}
 for s in stocks:
-    trig = (s["staticYield"] is not None and s["staticYield"] > 4) or (industry_yield.get(s["industry"]) or 0) > 4
+    # 红利硬门槛（2026-12-07简化框架）：静态股息率>3% + 总市值≥100亿；通过=有效分红覆盖≥100%（FCF优先、OCF回退）
+    trig = s["staticYield"] is not None and s["staticYield"] > 3 and (s["marketCap"] or 0) >= 100
     s["divTrigger"] = trig
     s["stablePass"] = s["stable"] == "稳定"
-    s["coveragePass"] = s["coverage"] >= 200 if s["coverage"] is not None and s["coverage"] > 0 else None
-    s["yieldPass"] = s["yield27"] is not None and s["yield27"] > 3.5
-    s["divPass"] = (s["yieldPass"] and s["stablePass"] and s["coveragePass"] is True) if trig else True
+    s["coveragePass"] = s["coverageEff"] >= 100 if s["coverageEff"] is not None else None
+    s["yieldPass"] = s["staticYield"] is not None and s["staticYield"] > 3
+    s["divPass"] = (s["yieldPass"] and s["coveragePass"] is True) if trig else True
     s["divStatus"] = "非红利约束" if not trig else ("通过" if s["divPass"] else ("未通过" if not s["yieldPass"] else ("待补数据" if s["coveragePass"] is None else "未通过")))
 
-
-# ---------- 红利资产筛选策略 v2：估值走廊框架 + 红马增强标签 ----------
-# 框架来源：券商策略估值走廊研究框架及配套自动更新底稿(2026-11)；增强参照：红利"红马"选股思路。
-def ddm_theory_pe(roe1, d1, disc=0.07, t1=5, t2=10, decay=0.02, d_step=0.1, d1_cap=0.9,
-                  g3=0.02, d3_floor=0.7, d3_cap=0.95, g1_cap=0.065, g2_cap=0.04):
-    """三阶段DDM理论PE（EPS1=1）。阶段规则沿用估值走廊底稿：阶段2 ROE衰减2pct、分红率+10pct(上限0.9)；
-    阶段3永续，分红率钳制在0.7-0.95，g=2%。g_t = ROE_t × (1 - d_t)。"""
-    d1 = min(d1, d1_cap)
-    roe2, d2 = roe1 - decay, min(d1 + d_step, d1_cap)
-    roe3, d3 = roe2 - decay, min(max(d2 + d_step, d3_floor), d3_cap)
-    # g外推上限：框架案例库99只资产的g1最大6.4%（高留存成长股的留存收益不可按DDM无限外推）
-    g1, g2 = min(roe1 * (1 - d1), g1_cap), min(roe2 * (1 - d2), g2_cap)
-    pe, eps, t = 0.0, 1.0, 0
-    for rr, dd, gg, tt, last in [(roe1, d1, g1, t1, False), (roe2, d2, g2, t2, False), (roe3, d3, g3, None, True)]:
-        for _ in range(tt or 100):
-            t += 1
-            pe += eps * dd / (1 + disc) ** t
-            eps *= (1 + gg)
-            if last:
-                break
-        if last:
-            pe += (eps * dd) / (1 + disc) ** t / (disc - g3)
-    return pe
 
 def pct_rank(vals, v):
     """v 在 vals 中的横截面分位(0-100)；vals 需已剔除 None。"""
@@ -268,104 +356,8 @@ def pct_rank(vals, v):
         return None
     return 100.0 * sum(1 for x in clean if x <= v) / len(clean)
 
-def build_dividend_strategy(stocks):
-    """估值走廊框架红利选股：
-    初筛（价值资产池）：ROE27E≥7% + ROE变异系数≤全A 30%分位 + 静态与27E股息率均≥2% + 分红稳定
-                      + OCF/DPS≥200% + 市值≥100亿 + 非次新；
-    定价：三阶段DDM理论PE/PB → 估值走廊[0.8,1.2]×理论PB → 当前PB折溢价；
-    补偿：应有股息率=3.1%+0.3×(ROE标准差-1.1pp)（水电基准），超额股息率=实际-应有；
-    评分：估值折价35 + 股息安全边际25 + 盈利质量稳定20 + 分红可持续20；
-    标签：红马增强（长江）=26E/27E/28E EPS同比均>-5%（成长护航）且CV≤全A中位（盈利稳态）。"""
-    # 全A ROE变异系数分布（框架口径：与全A个股比）
-    cvs_all = []
-    for s in stocks:
-        seq = [x for x in (s["roe"][:7] if s.get("roe") else []) if x is not None]
-        if len(seq) >= 5:
-            m = sum(seq) / len(seq)
-            if m > 0:
-                s["_roeCV"] = (sum((x - m) ** 2 for x in seq) / len(seq)) ** 0.5 / m
-                s["_roeSD"] = (sum((x - m) ** 2 for x in seq) / len(seq)) ** 0.5
-                cvs_all.append(s["_roeCV"])
-    cvs_all.sort()
-    cv_q30 = cvs_all[int(0.30 * (len(cvs_all) - 1))] if cvs_all else 0.5
-    cv_med = cvs_all[len(cvs_all) // 2] if cvs_all else 0.5
-    avg_payout = lambda s: (lambda ps: sum(ps) / len(ps) if ps else None)([p for p in s["payouts"] if p is not None and p > 0])
-    pool = []
-    for s in stocks:
-        if s["recentIPO"] or (s["marketCap"] or 0) < 100:
-            continue
-        roe27, cv = s["roe27"], s.get("_roeCV")
-        y_ttm, y27, pay, cov = s["staticYield"], s["yield27"], avg_payout(s), s["coverage"]
-        if not (roe27 is not None and roe27 >= 7 and cv is not None and cv <= cv_q30):
-            continue
-        if not (y_ttm is not None and y_ttm >= 2 and y27 is not None and y27 >= 2):
-            continue
-        if s["stablePass"] is not True:
-            continue
-        if cov is not None and cov < 150:
-            continue
-        pb27 = s["pb27"]
-        pe27 = s["pe27"]
-        if pb27 is None and not (pe27 is not None and pe27 > 0):
-            continue
-        d1 = (pay / 100) if (pay is not None and 0 < pay <= 150) else 0.5  # payouts为百分数口径
-        tp = ddm_theory_pe(roe27 / 100, d1)
-        theory_pb = tp * roe27 / 100
-        ratio = (pb27 / theory_pb) if (pb27 and theory_pb > 0) else ((pe27 / tp) if (pe27 and tp > 0) else None)
-        sd = s.get("_roeSD") or 1.1
-        req_yield = 3.1 + 0.3 * (sd - 1.1)
-        pool.append({
-            "code": s["code"], "name": s["name"], "industry": s["industry"],
-            "roe27": roe27, "roeCV": round(cv, 3), "roeSD": round(sd, 2),
-            "yieldTTM": round(y_ttm, 2), "yield27": round(y27, 2), "reqYield": round(req_yield, 2),
-            "excessYield": round(y27 - req_yield, 2),
-            "payout": round((d1 * 100) if d1 < 1.5 else d1, 1),
-            "coverage": cov, "theoryPE": round(tp, 2), "theoryPB": round(theory_pb, 3),
-            "pb27": pb27, "pe27": pe27, "ratio": round(ratio, 3) if ratio else None,
-            "premium": round((ratio - 1) * 100, 1) if ratio else None,
-            "corridor": ("低于下沿" if ratio < 0.8 else "走廊内" if ratio <= 1.2 else "高于上沿") if ratio else "—",
-            "growthTag": all(g is not None and g > -5 for g in s.get("epsGrowthAll", [None, None, None])),
-            "chinext": s["code"].startswith(("300", "301", "302")),
-        })
-    # 评分（仅池内横截面）
-    if pool:
-        r_val = [x["ratio"] for x in pool if x["ratio"]]
-        r_exy = [x["excessYield"] for x in pool]
-        r_roe = [x["roe27"] for x in pool]
-        r_cv = [x["roeCV"] for x in pool]
-        r_cov = [x["coverage"] for x in pool if x["coverage"] is not None]
-        r_pay = [x["payout"] for x in pool]
-        for x in pool:
-            val_score = pct_rank(r_val, x["ratio"])
-            val_score = 100 - val_score if val_score is not None else 50
-            exy_score = pct_rank(r_exy, x["excessYield"]) or 50
-            roe_s = pct_rank(r_roe, x["roe27"]) or 50
-            cv_s = 100 - (pct_rank(r_cv, x["roeCV"]) or 50)
-            cov_s = pct_rank(r_cov, x["coverage"]) if (x["coverage"] is not None and r_cov) else 50
-            pay_s = pct_rank(r_pay, x["payout"]) or 50
-            x["valScore"] = round(val_score, 1)
-            x["yieldScore"] = round(exy_score, 1)
-            x["qualityScore"] = round(0.5 * roe_s + 0.5 * cv_s, 1)
-            x["sustainScore"] = round(0.5 * (cov_s or 50) + 0.3 * pay_s + 0.2 * (100 if x["coverage"] is not None else 50), 1)
-            x["score"] = round(0.35 * val_score + 0.25 * exy_score + 0.20 * (0.5 * roe_s + 0.5 * cv_s) + 0.20 * x["sustainScore"], 1)
-            x["redHorse"] = bool(x["growthTag"] and x["roeCV"] <= cv_med)
-        pool.sort(key=lambda z: -z["score"])
-        for i, x in enumerate(pool, 1):
-            x["rank"] = i
-    return {
-        "params": {"disc": 0.07, "t1": 5, "t2": 10, "decay": 0.02, "g3": 0.02,
-                    "reqBase": 3.1, "reqSlope": 0.3, "reqBaseSD": 1.1,
-                    "corridor": [0.8, 1.2], "cvQ30": round(cv_q30, 3), "cvMedian": round(cv_med, 3)},
-        "poolCount": len(pool),
-        "belowFloor": sum(1 for x in pool if x["corridor"] == "低于下沿"),
-        "belowFloorChiN": sum(1 for x in pool if x["corridor"] == "低于下沿" and x["chinext"]),
-        "inCorridor": sum(1 for x in pool if x["corridor"] == "走廊内"),
-        "aboveCap": sum(1 for x in pool if x["corridor"] == "高于上沿"),
-        "redHorseN": sum(1 for x in pool if x["redHorse"]),
-        "list": pool,
-    }
-
-DIV_STRATEGY = build_dividend_strategy(stocks)
+# 红利资产策略（2026-12-07简化框架）依赖拥挤度安全分/长期底部分/ROE z等个股得分，
+# 因此移至 score_group 之后构建；原三阶段DDM估值走廊框架废弃。
 
 # 2026Q3主动偏股基金前十大重仓：Q3决定最新得分，Q2仅作同口径环比。
 # 个股取重仓持股表；行业取数据库的配置与超配汇总，不与26H1全持仓混比。
@@ -462,14 +454,82 @@ def hist_percentile(hist, cur, start="2010-03-31", end=None):
 
 industry_db = {"L1": read_industry_holdings("一级行业", "L1"), "L2": read_industry_holdings("二级行业", "L2")}
 
+# ---------- 拥挤度v3（2026-12-07用户指定重构，未经回测）----------
+# 40%超配z值 + 20%峰值回撤（撤离越多越安全）+ 20%日均换手率 + 20%历史持仓峰值（明星记忆，越高越安全）
+def _zscore(pts, cur):
+    if cur is None or len(pts) < 10:
+        return None
+    m = sum(pts) / len(pts)
+    sd = (sum((v - m) ** 2 for v in pts) / len(pts)) ** 0.5
+    return (cur - m) / sd if sd > 1e-9 else None
+
+
+def _peak_drop(pts, cur):
+    if cur is None or not pts or max(pts) <= 0:
+        return None
+    return max(pts) - cur
+
+
+TURNOVER_CACHE = Path(__file__).parent / "turnover_20261204.csv"
+turnover_map = {}
+with TURNOVER_CACHE.open("r", encoding="utf-8-sig", newline="") as f:
+    for row in csv.DictReader(f):
+        turnover_map[row["stock_code"]] = float(row["turnover3m"])  # 日均成交额（亿元）
+
+# 个股季度持仓（兴证数据库·A股持仓明细）：持仓市值/当季全部重仓股合计 → 占比序列（2004Q1起91季）
+det_rows = list(dwb["A股持仓明细"].iter_rows(values_only=True))
+hdr_det = det_rows[0]
+date_cols = [i for i, v in enumerate(hdr_det) if isinstance(v, datetime)]
+i2_abs = max(i for i in date_cols if hdr_det[i] <= datetime(2026, 6, 30))
+k2 = date_cols.index(i2_abs) + 1
+col_sums = [0.0] * len(date_cols)
+for r in det_rows[1:]:
+    if r[0] is None:
+        continue
+    for j, i in enumerate(date_cols):
+        v = num(r[i])
+        if v:
+            col_sums[j] += v
+stock_crowd = {}
+for r in det_rows[1:]:
+    code = r[0]
+    if code is None:
+        continue
+    pcts = [num(r[i]) / col_sums[j] * 100 if num(r[i]) is not None and col_sums[j] > 0 else None
+            for j, i in enumerate(date_cols)]
+    pts = [p for p in pcts if p is not None]
+    q3p, q2p = pcts[-1], pcts[-2]
+    pts2n = [p for p in pcts[:k2] if p is not None]
+    peak = max(pts) if pts and max(pts) > 0 else 0.0
+    peak_prev = max(pts2n) if pts2n and max(pts2n) > 0 else 0.0
+    stock_crowd[code] = (_zscore(pts, q3p), _peak_drop(pts, q3p),
+                         _zscore(pts2n, q2p), _peak_drop(pts2n, q2p), peak, peak_prev)
+print(f"[crowd-v3] 个股持仓序列 {len(stock_crowd)} 只，窗口 {hdr_det[date_cols[0]]:%Y-%m-%d}~{hdr_det[date_cols[-1]]:%Y-%m-%d}")
+
+# 行业日均换手率代理：行业内日均成交额合计/总市值合计（近63个交易日）
+ind_amt, ind_mcap = {}, {}
+for s in stocks:
+    a = turnover_map.get(s["code"])
+    mc = s["marketCap"]
+    if a is None or not mc:
+        continue
+    for lv, nm in (("L1", s.get("industry")), ("L2", s.get("subindustry"))):
+        if nm:
+            key = (lv, nm)
+            ind_amt[key] = ind_amt.get(key, 0) + a
+            ind_mcap[key] = ind_mcap.get(key, 0) + mc
+industry_turnover = {k: ind_amt[k] / ind_mcap[k] * 100 for k in ind_amt if ind_mcap[k] > 0}
+
 # 仓位周报动态数据（来源：公募基金行业仓位周报2026-11-13，占已披露A股前十大重仓股市值比例；主动变化为模型估算）
-POS_WEEK_SOURCE = Path(__file__).parent / "posweek_20261120.json"
+POS_WEEK_SOURCE = Path(__file__).parent / "posweek_20261204.json"
 pos_week = {}
 if POS_WEEK_SOURCE.exists():
     import json as _json
     _pw = _json.loads(POS_WEEK_SOURCE.read_text(encoding="utf-8"))
     pos_week = {w["name"]: {"posCurrent": round(w["current"], 2), "posActive": round(w["active_delta"], 2),
-                            "posWeek": round(w["week_active"], 2)} for w in _pw["weekly"]}
+                            "posWeek": round(w["week_active"], 2),
+                            "posOW": round(w["current_overweight"], 2), "posQ4": round(w["oct_total"], 2)}
+                for w in _pw["weekly"]}
 
 
 for s in stocks:
@@ -483,12 +543,20 @@ for s in stocks:
     s["prevFundWeightA"] = prev.get("fundWeightA")
     s["prevMarketCapPct"] = prev.get("marketCapPct")
     s["prevOverweight"] = prev.get("overweight")
-for key in ("overweight", "fundWeightA", "fundCount", "freeFloat", "prevOverweight", "prevFundWeightA", "prevFundCount", "prevFreeFloat"):
-    cross_scores(stocks, key, higher=True, missing=0)
+# 个股拥挤度v3四因子（全A横截面分位后加权；子项缺失计中性50）
 for s in stocks:
-    s["crowdRaw"] = 0.40 * s["overweightScore"] + 0.20 * s["fundCountScore"] + 0.20 * s["fundWeightAScore"] + 0.20 * s["freeFloatScore"]
+    z, drop, z_prev, drop_prev, peak, peak_prev = stock_crowd.get(s["code"], (None,) * 6)
+    s["owZ"], s["peakDrop"], s["owZPrev"], s["peakDropPrev"] = z, drop, z_prev, drop_prev
+    s["peakShare"], s["peakSharePrev"] = peak, peak_prev
+    amt_yi = turnover_map.get(s["code"])
+    s["turnover3m"] = round(amt_yi / s["marketCap"] * 100, 3) if amt_yi is not None and s["marketCap"] else None
+for key, hi in (("owZ", True), ("peakDrop", False), ("turnover3m", True), ("peakShare", True),
+                ("owZPrev", True), ("peakDropPrev", False), ("peakSharePrev", True)):
+    cross_scores(stocks, key, higher=hi, missing=50)
+for s in stocks:
+    s["crowdRaw"] = 0.40 * s["owZScore"] + 0.20 * s["peakDropScore"] + 0.20 * s["turnover3mScore"] + 0.20 * s["peakShareScore"]
     s["crowdScore"] = 100 - s["crowdRaw"]
-    s["prevCrowdRaw"] = round(0.40 * s["prevOverweightScore"] + 0.20 * s["prevFundCountScore"] + 0.20 * s["prevFundWeightAScore"] + 0.20 * s["prevFreeFloatScore"], 2)
+    s["prevCrowdRaw"] = round(0.40 * s["owZPrevScore"] + 0.20 * s["peakDropPrevScore"] + 0.20 * s["turnover3mScore"] + 0.20 * s["peakSharePrevScore"], 2)
 
 for level in ("L1", "L2"):
     group = [x for x in industries if x["level"] == level]
@@ -504,15 +572,26 @@ for level in ("L1", "L2"):
         hist = (values.get("allocHistDates"), values.get("allocHistVals"))
         x["histPct"] = hist_percentile(hist, x["fundWeightA"])
         x["prevHistPct"] = hist_percentile(hist, x["prevFundWeightA"], end="2026-06-30")
+        hd, hv = values.get("allocHistDates") or [], values.get("allocHistVals") or []
+        vals10 = [v for d, v in zip(hd, hv) if v is not None and d >= "2010-03-31"]
+        vals10_prev = [v for d, v in zip(hd, hv) if v is not None and "2010-03-31" <= d <= "2026-06-30"]
+        x["owZ"] = _zscore(vals10, x["fundWeightA"])
+        x["peakDrop"] = _peak_drop(vals10, x["fundWeightA"])
+        x["peakShare"] = max(vals10) if vals10 else None
+        x["owZPrev"] = _zscore(vals10_prev, x["prevFundWeightA"])
+        x["peakDropPrev"] = _peak_drop(vals10_prev, x["prevFundWeightA"])
+        x["peakSharePrev"] = max(vals10_prev) if vals10_prev else None
+        x["turnover3m"] = industry_turnover.get((level, x["name"]))
         if level == "L1" and x["name"] in pos_week:
             x.update(pos_week[x["name"]])
-    for key in ("overweight", "fundWeightA", "prevOverweight", "prevFundWeightA"):
-        minmax_scores(group, key, missing=0)
+    # 拥挤度v3四因子（同层级内横截面分位后加权）
+    for key, hi in (("owZ", True), ("peakDrop", False), ("turnover3m", True), ("peakShare", True),
+                    ("owZPrev", True), ("peakDropPrev", False), ("peakSharePrev", True)):
+        cross_scores(group, key, higher=hi, missing=50)
     for x in group:
-        # 拥挤度 = 50%超配比例(同层级min-max) + 50%配置比例2010年以来历史分位
-        x["crowdRaw"] = 0.50 * x["overweightScore"] + 0.50 * (x["histPct"] if x["histPct"] is not None else 50.0)
+        x["crowdRaw"] = 0.40 * x["owZScore"] + 0.20 * x["peakDropScore"] + 0.20 * x["turnover3mScore"] + 0.20 * x["peakShareScore"]
         x["crowdScore"] = 100 - x["crowdRaw"]
-        x["prevCrowdRaw"] = round(0.50 * x["prevOverweightScore"] + 0.50 * (x["prevHistPct"] if x["prevHistPct"] is not None else 50.0), 2)
+        x["prevCrowdRaw"] = round(0.40 * x["owZPrevScore"] + 0.20 * x["peakDropPrevScore"] + 0.20 * x["turnover3mScore"] + 0.20 * x["peakSharePrevScore"], 2)
 for x in stocks + industries:
     x["crowdRaw"] = round(x["crowdRaw"], 2)
     x["crowdScore"] = round(x["crowdScore"], 2)
@@ -530,31 +609,48 @@ def score_group(items, is_stock=False):
         cross_scores(negative, horizon + "Loss", higher=True, missing=0)
         for x in items:
             x[horizon + "Score"] = x.get(horizon + "LossScore", 0)
+    if is_stock:
+        # 牛市记忆为二值因子：见顶于牛市窗口直接计100，否则0（不做分位平摊）
+        for x in items:
+            x["bullTopScore"] = float(x["bullTop"])
+    else:
+        cross_scores(items, "bullTop", higher=True, missing=0)
+    cross_scores(items, "drawdown", higher=True, missing=50)
+    cross_scores(items, "ret5y", higher=False, missing=50)
     cross_scores(items, "epsGrowth", higher=True, missing=50)
     cross_scores(items, "epsRev", higher=True, missing=50)
-    cross_scores(items, "roe27", higher=True, missing=50)
-    cross_scores(items, "roeDelta", higher=True, missing=50)
-    cross_scores(items, "roeRev", higher=True, missing=50)
+    cross_scores(items, "roeZ", higher=True, missing=50)
+    cross_scores(items, "fcfDiv", higher=True, missing=50)
+    cross_scores(items, "ocfDiv", higher=True, missing=50)
+    cross_scores(items, "npPosYears", higher=True, missing=50)
+    cross_scores(items, "npCv", higher=False, missing=50)
     for x in items:
-        x["priceScore"] = (x["monthScore"] + x["ytdScore"] + x["since924Score"]) / 3
-        x["profitScore"] = 0.20 * x["epsLevelRaw"] + 0.15 * x["epsGrowthScore"] + 0.65 * x["epsRevScore"]
-        x["roeScore"] = (x["roe27Score"] + x["roeDeltaScore"] + x["roeRevScore"]) / 3
-        # 连续周度上修加分：尾部连续≥2次+3分、连续3次+5分；盈利分按EPS、ROE分按ROE各自适用，上限100。
+        # 长期底部价格分（2026-12-07用户指定）：牛市记忆40%＋距高点回撤20%＋近5年收益20%＋924以来20%
+        x["priceScore"] = 0.40 * x["bullTopScore"] + 0.20 * x["drawdownScore"] + 0.20 * x["ret5yScore"] + 0.20 * x["since924Score"]
+        # 盈利动能（2026-12-07用户指定重构，未经回测）：40% 27E同比增速 + 20% 周度上修
+        # + 20% 近7年净利润为正年数 + 20% 近7年净利润变异系数（越低越稳；行业后两项计中性50）
+        _stab = (0.20 * x["npPosYearsScore"] + 0.20 * x["npCvScore"]) if level == "stock" else 20.0
+        x["profitScore"] = 0.40 * x["epsGrowthScore"] + 0.20 * x["epsRevScore"] + _stab
+        # 盈利质量（2026-12-07用户指定，未经回测）：60% ROE历史位置z值 + 40%现金分红覆盖
+        # 个股优先FCF/分红覆盖（TTM OCF−Capex），缺失回退OCF/分红；行业不适用计中性50
+        _cov = (x["fcfDivScore"] if x["fcfDiv"] is not None else x["ocfDivScore"]) if level == "stock" else 50.0
+        x["covKind"] = "FCF" if (level == "stock" and x["fcfDiv"] is not None) else "OCF"
+        x["roeScore"] = clamp(0.60 * x["roeZScore"] + 0.40 * _cov)
+        # 连续周度上修加分：尾部连续≥2次+3分、连续3次+5分，仅适用盈利动能分，上限100。
         x["profitBonus"] = 5 if x["epsStreak"] >= 3 else (3 if x["epsStreak"] == 2 else 0)
-        x["roeBonus"] = 5 if x["roeStreak"] >= 3 else (3 if x["roeStreak"] == 2 else 0)
         x["profitScore"] = clamp(x["profitScore"] + x["profitBonus"])
-        x["roeScore"] = clamp(x["roeScore"] + x["roeBonus"])
+        x["roeBonus"] = 0
         x["fundamentalScore"] = (x["profitScore"] + x["roeScore"]) / 2
-        cheap = 100 - x["valPct"] if x["valPct"] is not None else 50
-        x["cheapScore"] = clamp(cheap)
-        if is_stock:
-            x["matchScore"] = None
-            x["valuationScore"] = 0.5 * x["cheapScore"] + 0.5 * x["digestScore"]
-        else:
-            x["matchScore"] = None
-            x["valuationScore"] = x["cheapScore"]
-        # 回测校准权重（2026-11-17）：拥挤25%/估值35%上调（方向显著），价格/ROE各降至5%（无信号/近5年无贡献）
-        x["totalScore"] = 0.05 * x["priceScore"] + 0.30 * x["profitScore"] + 0.05 * x["roeScore"] + 0.35 * x["valuationScore"] + 0.25 * x["crowdScore"]
+        # 估值性价比：40% PE分位便宜 + 40% PB分位便宜 + 20% 利润消化
+        # （28E仍未首次PE<30x计0、28E消化30、27E消化70、26E即消化100；行业计中性50）
+        _pe_cheap = clamp(100 - x["pePct"]) if x["pePct"] is not None else 50.0
+        _pb_cheap = clamp(100 - x["pbPct"]) if x["pbPct"] is not None else 50.0
+        _digest = x["digestScore"] if is_stock else 50.0
+        x["cheapScore"] = clamp(0.5 * _pe_cheap + 0.5 * _pb_cheap)
+        x["matchScore"] = None
+        x["valuationScore"] = clamp(0.40 * _pe_cheap + 0.40 * _pb_cheap + 0.20 * _digest)
+        # 2026-12-07用户指定权重（未经回测）：盈利动能10 / 盈利质量20 / 估值20 / 长期底部20 / 拥挤度30
+        x["totalScore"] = 0.10 * x["profitScore"] + 0.20 * x["roeScore"] + 0.20 * x["valuationScore"] + 0.20 * x["priceScore"] + 0.30 * x["crowdScore"]
         for k in ("priceScore", "profitScore", "roeScore", "fundamentalScore", "cheapScore", "valuationScore", "totalScore"):
             x[k] = round(x[k], 2)
         if x["matchScore"] is not None:
@@ -564,6 +660,120 @@ def score_group(items, is_stock=False):
 score_group(stocks, True)
 for level in ("L1", "L2"):
     score_group([x for x in industries if x["level"] == level], False)
+
+
+# ---------- 红利资产简化框架（2026-12-07用户指定重构，未经回测） ----------
+def build_dividend_strategy(stocks):
+    """红利分 = 30%拥挤度安全分 + 20% ROE与盈利稳定 + 20% 长期底部 + 30% 股息率（股息率替代估值性价比）。
+    硬性门槛：总市值≥100亿 + 静态股息率>3% + 有效分红覆盖≥100%（FCF/分红优先、缺失回退OCF/分红）；
+    并剔除上市未满一年。ROE与盈利稳定 = 50% ROE z（全A分位）+ 25% 近7年净利为正年数 + 25% 近7年净利CV；
+    拥挤度安全分与长期底部分直接复用主模型个股得分；股息率分 = 池内静态股息率横截面分位；
+    子项缺失计中性50。原三阶段DDM估值走廊框架（理论PB/应有股息率/红马标签）废弃。"""
+    pool = []
+    for s in stocks:
+        if s["recentIPO"] or (s["marketCap"] or 0) < 100:
+            continue
+        y = s["staticYield"]
+        cov = s["coverageEff"]  # 有效分红覆盖（%）：FCF/分红优先，缺失回退OCF/分红
+        if not (y is not None and y > 3):
+            continue
+        if cov is None or cov < 100:
+            continue
+        _roe = s.get("roeZScore")
+        _stab = 0.5 * (s.get("npPosYearsScore") or 50.0) + 0.5 * (s.get("npCvScore") or 50.0)
+        pool.append({
+            "code": s["code"], "name": s["name"], "industry": s["industry"],
+            "marketCap": s["marketCap"],
+            "staticYield": round(y, 2),
+            "yield27": round(s["yield27"], 2) if s["yield27"] is not None else None,
+            "crowdScore": s["crowdScore"], "crowdRisk": s.get("crowdRisk"),
+            "priceScore": s["priceScore"], "bullTop": s["bullTop"],
+            "qualScore": round(0.5 * (_roe if _roe is not None else 50.0) + 0.5 * _stab, 1),
+            "roe27": s.get("roe27"), "roeZ": s.get("roeZ"),
+            "npPosYears": s.get("npPosYears"), "npCv": s.get("npCv"),
+            "coverage": cov,
+            "chinext": s["code"].startswith(("300", "301", "302")),
+        })
+    if pool:
+        ylds = [x["staticYield"] for x in pool]
+        for x in pool:
+            x["yieldScore"] = round(pct_rank(ylds, x["staticYield"]), 1)
+            x["score"] = round(0.30 * x["crowdScore"] + 0.20 * x["qualScore"] + 0.20 * x["priceScore"] + 0.30 * x["yieldScore"], 1)
+        pool.sort(key=lambda z: (-z["score"], z["code"]))
+        for i, x in enumerate(pool, 1):
+            x["rank"] = i
+    return {
+        "params": {"yieldMin": 3.0, "mcapMin": 100, "covMin": 100,
+                    "weights": {"crowd": 0.30, "quality": 0.20, "price": 0.20, "yield": 0.30}},
+        "poolCount": len(pool),
+        "score70": sum(1 for x in pool if x["score"] >= 70),
+        "avgYield": round(sum(x["staticYield"] for x in pool) / len(pool), 2) if pool else None,
+        "bullTopN": sum(1 for x in pool if x["bullTop"]),
+        "chinextN": sum(1 for x in pool if x["chinext"]),
+        "industries": len(set(x["industry"] for x in pool)),
+        "list": pool,
+    }
+
+
+DIV_STRATEGY = build_dividend_strategy(stocks)
+
+
+# ---------- TOP50组合（2026-12-07新增）：综合分优先＋估值硬筛的组合画像 ----------
+def build_top50(stocks):
+    """选股标准（2026-12-07用户指定）：总市值≥100亿强制线＋剔除上市未满一年，不做估值分位硬筛，
+    按综合分（盈利动能10%＋盈利质量20%＋估值20%＋长期底部20%＋拥挤度安全30%）降序取前50。"""
+    cand = [s for s in stocks if not s["recentIPO"] and (s["marketCap"] or 0) >= 100]
+    cand.sort(key=lambda z: (-z["totalScore"], z["code"]))
+    top = cand[:50]
+    def med(vals):
+        v = sorted(x for x in vals if x is not None)
+        return round(v[len(v) // 2], 2) if v else None
+    def avg(vals):
+        v = [x for x in vals if x is not None]
+        return round(sum(v) / len(v), 2) if v else None
+    yrs = {"2015": 0, "2018": 0, "2021": 0}
+    for x in top:
+        if x["peakDate"] and x["peakDate"][:4] in yrs:
+            yrs[x["peakDate"][:4]] += 1
+    stats = {
+        "industries": len(set(x["industry"] for x in top)),
+        "bullTopN": sum(1 for x in top if x["bullTop"]),
+        "peak2015": yrs["2015"], "peak2018": yrs["2018"], "peak2021": yrs["2021"],
+        "avgDrawdown": avg([x["drawdown"] for x in top]),
+        "avgPeakShare": avg([x["peakShare"] for x in top]),
+        "avgFundWeightA": avg([x["fundWeightA"] for x in top]),
+        "medTurnover": med([x["turnover3m"] for x in top]),
+        "medMcap": med([x["marketCap"] for x in top]),
+        "medPB": med([x["pb27"] for x in top]),
+        "medPE": med([x["pe27"] for x in top]),
+        "medTotal": med([x["totalScore"] for x in top]),
+        "medProfit": med([x["profitScore"] for x in top]),
+        "medRoe": med([x["roeScore"] for x in top]),
+        "medVal": med([x["valuationScore"] for x in top]),
+        "medPrice": med([x["priceScore"] for x in top]),
+        "medCrowd": med([x["crowdScore"] for x in top]),
+        "candCount": len(cand),
+        # 全A对照（未剔除次新的模型样本，供TOP50池对比）
+        "allA": {"n": len(stocks),
+                  "medPE": med([x["pe27"] for x in stocks]),
+                  "medPB": med([x["pb27"] for x in stocks]),
+                  "medMcap": med([x["marketCap"] for x in stocks]),
+                  "medTurnover": med([x["turnover3m"] for x in stocks]),
+                  "avgDrawdown": avg([x["drawdown"] for x in stocks]),
+                  "medCrowd": med([x["crowdScore"] for x in stocks]),
+                  "bullPct": round(100 * sum(1 for x in stocks if x["bullTop"]) / len(stocks), 1)},
+    }
+    stats["evacuation"] = round(stats["avgPeakShare"] - stats["avgFundWeightA"], 2) if stats["avgPeakShare"] is not None and stats["avgFundWeightA"] is not None else None
+    lst = [{"rank": i, "code": x["code"], "name": x["name"], "industry": x["industry"],
+            "totalScore": x["totalScore"], "profitScore": x["profitScore"], "roeScore": x["roeScore"],
+            "valuationScore": x["valuationScore"], "priceScore": x["priceScore"], "crowdScore": x["crowdScore"],
+            "pe27": x["pe27"], "pb27": x["pb27"], "marketCap": x["marketCap"], "staticYield": x["staticYield"],
+            "drawdown": x["drawdown"], "peakDate": x["peakDate"], "bullTop": bool(x["bullTop"])}
+           for i, x in enumerate(top, 1)]
+    return {"stats": stats, "list": lst}
+
+
+TOP50 = build_top50(stocks)
 
 for level in ("L1", "L2"):
     for x in [z for z in industries if z["level"] == level]:
@@ -582,7 +792,7 @@ for group in (stocks, [x for x in industries if x["level"] == "L1"], [x for x in
         x["rank"] = rank
 
 _asof_s = ASOF.strftime("%Y-%m-%d")
-payload = {"asof": _asof_s, "monthStart": _asof_s, "unlockEnd": add_two_months(ASOF).strftime("%Y-%m-%d"), "industries": industries, "stocks": stocks, "divStrategy": DIV_STRATEGY}
+payload = {"asof": _asof_s, "monthStart": _asof_s, "unlockEnd": add_two_months(ASOF).strftime("%Y-%m-%d"), "industries": industries, "stocks": stocks, "divStrategy": DIV_STRATEGY, "top50": TOP50}
 summary = {
     "stocks": sum(not s["recentIPO"] for s in stocks), "recentIPOs": sum(s["recentIPO"] for s in stocks), "l1": 31, "l2": 134,
     "highIndustries": sum(x["level"] == "L1" and x["totalScore"] >= 60 for x in industries),
@@ -603,16 +813,17 @@ HTML = r'''<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta n
 .scatter{height:auto;background:#fff;border:1px solid #edf0f4;border-radius:8px}.scatter svg{display:block}.scatter text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;fill:#4b586b}.scatter .tick{font-size:12px;fill:#697586}.scatter .axis{stroke:#8d99aa;stroke-width:1.2}.scatter .grid{stroke:#cbd3de;stroke-width:1;stroke-dasharray:4 4}.scatter .axisTitle{font-size:12px;font-weight:600;fill:#556174}.scatter .indLabel{font-size:12px;font-weight:650;fill:#243754;paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round}.scatter .otherLabel{font-size:11px;font-weight:500;fill:#536174}.scatter circle{cursor:pointer;transition:fill-opacity .15s}.scatter circle:hover{fill-opacity:1;stroke:#14243e;stroke-width:2}.scatter .leader{stroke:#9aa7b8;stroke-width:1}.chartFoot{display:flex;justify-content:space-between;gap:12px;margin-top:8px;font-size:12px;color:#697586}.chartKey{display:flex;gap:14px;flex-wrap:wrap}.chartKey i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px}.panelHead .btn{white-space:nowrap;padding:6px 10px;font-size:12px}
 .metricPill{display:inline-flex;align-items:center;justify-content:center;min-width:52px;height:27px;padding:0 9px;border:1px solid transparent;border-radius:6px;font-size:12px;font-weight:750;font-variant-numeric:tabular-nums}.toneGood{background:#e8f5f0;color:#14715e;border-color:#cce8dd}.toneMid{background:#edf3fd;color:#3467a9;border-color:#dce7f7}.toneWatch{background:#fff5df;color:#9a6713;border-color:#f3e3bb}.toneRisk{background:#fff0f0;color:#b84a52;border-color:#f2d4d6}.cycleTag{display:inline-flex;align-items:center;min-height:25px;padding:2px 9px;border:1px solid transparent;border-radius:6px;font-size:12px;font-weight:650}.valuationTag{display:inline-flex;align-items:center;min-height:25px;padding:2px 8px;border:1px solid transparent;border-radius:6px;font-size:12px;font-weight:650;font-variant-numeric:tabular-nums}.scoreLegend{display:flex;gap:13px;align-items:center;flex-wrap:wrap;margin:-3px 0 12px;font-size:11px;color:#707c8d}.scoreLegend span{display:inline-flex;align-items:center;gap:5px}.scoreLegend i{width:8px;height:8px;border-radius:2px;display:inline-block}
 </style></head><body>
-<header class="hero"><div class="wrap"><div class="heroLine"><div><div class="eyebrow">MULTI-FACTOR VALUATION SCORE</div><h1>行业与个股性价比评分</h1><p>盈利动能 × ROE质量 × 估值分位 × 价格回撤 × 公募拥挤度</p></div><div class="date">数据截面<b>2026-11-13</b>公募持仓截至2026Q3</div></div><nav class="nav"><button class="active" data-page="overview">行业评分</button><button data-page="stocks">个股评分</button><button data-page="crowding">公募拥挤度</button><button data-page="dividends">红利资产</button><button data-page="unlocks">解禁预警</button><button data-page="method">评分口径</button></nav></div></header>
-<main class="wrap"><section id="overview" class="page active"><div class="cards" id="summaryCards"></div>
-<div class="weights"><div class="weight"><b>盈利动能</b><span>30%</span><p>27E水平20% / 同比增速15% / 周度上修65%＋连续上修加分</p></div><div class="weight"><b>ROE质量</b><span>5%</span><p>27E水平 / 同比变化 / 周度上修＋连续上修加分</p></div><div class="weight"><b>估值性价比</b><span>35%</span><p>个股：估值分位与利润消化等权</p></div><div class="weight"><b>价格回撤</b><span>5%</span><p>近1月 / 年初以来 / 924以来等权</p></div><div class="weight"><b>公募拥挤度</b><span>25%</span><p>2026Q3 · 越拥挤安全分越低</p></div></div>
+<header class="hero"><div class="wrap"><div class="heroLine"><div><div class="eyebrow">MULTI-FACTOR VALUATION SCORE</div><h1>行业与个股性价比评分</h1><p>盈利动能 × 盈利质量 × 估值性价比 × 长期底部 × 拥挤度安全分</p></div><div class="date">数据截面<b>2026-11-13</b>公募持仓截至2026Q3</div></div><nav class="nav"><button class="active" data-page="overview">行业评分</button><button data-page="stocks">个股评分</button><button data-page="crowding">拥挤度</button><button data-page="dividends">红利资产</button><button data-page="top50">TOP50组合</button><button data-page="unlocks">解禁预警</button><button data-page="method">评分口径</button></nav></div></header>
+<main class="wrap"><section id="overview" class="page active">
+<div class="weights"><div class="weight"><b>盈利动能</b><span>10%</span><p>27E增速40% / 周度上修20%＋连续加分 / 净利正年数20% / 净利CV20%</p></div><div class="weight"><b>盈利质量</b><span>20%</span><p>ROE历史位置(σ)60% / 现金分红覆盖40%（个股）</p></div><div class="weight"><b>估值性价比</b><span>20%</span><p>PE分位40% / PB分位40% / 28E消化30x 20%</p></div><div class="weight"><b>长期底部</b><span>20%</span><p>牛市记忆40% / 距高点回撤20% / 近5年收益20% / 924以来20%</p></div><div class="weight"><b>拥挤度安全分</b><span>30%</span><p>超配z值 / 峰值回撤 / 换手率 / 持仓峰值 · 越拥挤越低</p></div></div>
 <div class="grid2"><div class="panel"><div class="panelHead"><div><h2>一级行业：估值分位与综合评分</h2><div class="sub">横轴越左越便宜 · 纵轴越上综合分越高 · 行业估值仅采用历史分位</div></div><button class="btn" id="toggleLabels">显示全部标签</button></div><div id="industryScatter" class="scatter"></div><div class="chartFoot"><div class="chartKey"><span><i style="background:#3467c9"></i>重点行业</span><span><i style="background:#a6b0bf"></i>其他行业</span></div><span>点击圆点查看行业详情</span></div></div><div class="panel"><h2>综合评分领先行业</h2><div class="sub">不再以各指标前1/3取交集</div><div id="topIndustries" class="topList" style="margin-top:12px"></div></div></div>
-<div class="panel"><div class="panelHead"><div><h2>行业评分明细</h2><div class="sub">点击行业名称查看详细分解；“成分股”按钮跳转个股｜综合分 = 30%盈利 + 10%ROE + 30%估值 + 10%价格 + 20%公募拥挤度安全分</div></div></div><div class="toolbar"><select id="indLevel"><option value="L1">申万一级</option><option value="L2">申万二级</option></select><select id="indMin"><option value="0">全部评分</option><option value="60">综合分≥60</option><option value="70">综合分≥70</option><option value="80">综合分≥80</option></select><input id="indSearch" placeholder="搜索行业 / 代码"><button class="btn" id="exportInd">导出行业CSV</button></div><div class="scoreLegend"><span><i style="background:#14715e"></i>优势 / 向上</span><span><i style="background:#3467a9"></i>中性 / 平稳</span><span><i style="background:#9a6713"></i>偏弱 / 关注</span><span><i style="background:#b84a52"></i>向下 / 高风险</span><span>拥挤度与估值分位按风险反向着色</span></div><div class="tableWrap"><table><thead><tr><th>排名</th><th>行业</th><th>综合分</th><th>价格</th><th>盈利</th><th>ROE</th><th>估值分</th><th>公募拥挤</th><th>估值法/分位</th><th>ROE周期</th><th>高分股</th><th>风险</th></tr></thead><tbody id="indBody"></tbody></table></div></div></section>
-<section id="stocks" class="page"><div class="panel"><div class="panelHead"><div><h2>个股综合评分</h2><div class="sub">按估值状态与利润消化分类；默认显示低估值A股，红利质量仅在独立页签判断</div></div><span class="tag blue" id="resultCount"></span></div><div class="toolbar"><input id="stockSearch" placeholder="搜索代码 / 简称 / 行业"><select id="stockIndustry"><option value="">全部一级行业</option></select><select id="stockMode"><option value="low">低估值（分位＜50%）</option><option value="all">全部A股</option><option value="mid">估值中性（50%—80%）</option><option value="high">高估值（分位≥80%）</option><option value="digest">远期利润透支（28E及以后）</option></select><select id="marketCapFilter"><option value="">全部市值</option><option value="small">0—100亿</option><option value="mid">100—500亿</option><option value="large">500亿以上</option></select><select id="listingFilter"><option value="">上市满一年（默认）</option><option value="all">包含上市未满一年</option><option value="recent">仅上市未满一年</option></select><select id="stockMin"><option value="0">全部评分</option><option value="60">综合分≥60</option><option value="70">综合分≥70</option><option value="80">综合分≥80</option></select><select id="cycleFilter"><option value="">全部ROE周期</option><option>底部反弹</option><option>持续向上</option><option>修复向上</option><option>高位平稳</option><option>低位平稳</option><option>拐头向下</option></select><button class="btn primary" id="exportStocks">导出CSV</button></div><div class="tableWrap"><table><thead><tr><th>排名</th><th>股票</th><th>行业</th><th>综合分</th><th>价格</th><th>盈利</th><th>ROE</th><th>估值分位</th><th>利润消化</th><th>27E PE</th><th>公募拥挤</th><th>解禁</th></tr></thead><tbody id="stockBody"></tbody></table></div><div class="pager"><button class="btn" id="prevPage">上一页</button><span class="sub" id="pageLabel"></span><button class="btn" id="nextPage">下一页</button></div></div></section>
-<section id="crowding" class="page"><div class="cards" style="grid-template-columns:repeat(4,1fr)" id="crowdCards"></div><div class="panel"><div class="panelHead"><div><h2>行业公募持仓拥挤度</h2><div class="sub">行业拥挤度＝50%超配比例＋50%配置比例2010年以来历史分位｜超配在同层级内线性缩放0—100；历史分位取自身2010Q1以来季度序列（配置口径，数据库同源）</div></div></div><div class="toolbar"><select id="crowdIndLevel"><option value="L1">申万一级</option><option value="L2">申万二级</option></select><input id="crowdIndSearch" placeholder="搜索行业"></div><div class="tableWrap" style="max-height:520px"><table><thead><tr><th>行业</th><th>公募配置占比</th><th>流通市值占比</th><th>超配(pct)</th><th>超配环比<br>26Q3-26Q2</th><th>超配得分<br>权重50%</th><th>历史分位<br>2010以来·权重50%</th><th>当前仓位*<br>周报</th><th>930以来主动*<br>pct</th><th>拥挤度</th><th>风险</th><th>安全得分</th></tr></thead><tbody id="crowdIndBody"></tbody></table></div></div><div class="panel"><div class="panelHead"><div><h2>个股公募持仓拥挤度</h2><div class="sub">拥挤度＝40%超配比例分位＋20%持有基金数分位＋20%公募配置占比分位＋20%占流通股比例分位；数值越高越拥挤</div></div><span class="tag blue" id="crowdStockCount"></span></div><div class="toolbar"><input id="crowdStockSearch" placeholder="搜索代码 / 简称 / 行业"><select id="crowdRiskFilter"><option value="">全部风险等级</option><option>极高</option><option>高</option><option>中</option><option>低</option><option>极低</option></select></div><div class="tableWrap" style="max-height:620px"><table><thead><tr><th>股票</th><th>行业</th><th>持有基金数</th><th>公募配置占比</th><th>流通市值占比</th><th>超配(pct)</th><th>超配环比<br>26Q3-26Q2</th><th>占流通股<br>权重20%</th><th>拥挤度</th><th>风险</th></tr></thead><tbody id="crowdStockBody"></tbody></table></div></div><div class="note">口径：2026Q3主动偏股基金A股前十大重仓，截至2026-09-30；2026Q2仅用于同口径环比，不与26H1全持仓直接比较。个股配置占比按Q3重仓股合计归一为100%，流通市值由持股总市值÷持股占流通股比反推；行业配置与超配直接取数据库的一级、二级行业汇总。超配＝公募A股配置占比－流通市值占比，正值为超配、负值为低配。个股四项指标分别在全部A股中转为0—100分位，按超配40%/持有基金数20%/公募配置占比20%/占流通股比例20%加权；行业按超配比例50%和配置比例2010年以来历史分位50%加权，超配在同层级内线性缩放为0—100分（最高100、最低0），一级、二级分别计算；历史分位为该行业自身2010Q1以来配置比例序列的分位（配置口径代理超配）。未被重仓持有的股票，四项分位均计0。两份来源的持仓总额与行业汇总略有差异，因此不跨来源混算；季报披露有滞后，不代表当前实时持仓。</div></section>
-<section id="dividends" class="page"><div class="panel"><h2>红利资产筛选（估值走廊框架）</h2><div class="sub">初筛＝ROE27E≥7%＋ROE变异系数≤全A 30%分位＋静态/27E股息率均≥2%＋分红稳定＋OCF/DPS≥150%＋市值≥100亿；定价＝三阶段DDM理论PB（贴现率7%），走廊[0.8,1.2]×理论PB；应有股息率=3.1%+0.3×(ROE标准差-1.1pp)。详见《红利资产筛选策略说明》；创业板个股以紫色标签标注，其中低于走廊下沿者显示"创业板低估"</div><div class="cards" style="grid-template-columns:repeat(5,1fr);max-width:1100px" id="divCards"></div><div class="toolbar"><select id="divFilter"><option value="all">全部价值资产池</option><option value="low">低于走廊下沿（低估）</option><option value="in">走廊内</option><option value="high">高于走廊上沿</option><option value="rh">红马增强标签</option><option value="chinext">低估＋创业板</option></select><button class="btn" id="exportDiv">导出CSV</button></div><div class="tableWrap"><table><thead><tr><th>排名</th><th>股票</th><th>行业</th><th>红利综合分</th><th>估值折价</th><th>股息边际</th><th>27PB/理论PB</th><th>走廊</th><th>理论PB</th><th>27E股息率</th><th>应有股息率</th><th>超额(pct)</th><th>ROE27E</th><th>ROE波动CV</th><th>分红率</th><th>OCF/DPS</th><th>标签</th></tr></thead><tbody id="divBody"></tbody></table></div></div></section>
+<div class="panel"><div class="panelHead"><div><h2>行业评分明细</h2><div class="sub">点击行业名称查看详细分解；“成分股”按钮跳转个股｜综合分 = 10%盈利动能 + 20%盈利质量 + 20%估值性价比 + 20%长期底部 + 30%拥挤度安全分</div></div></div><div class="toolbar"><select id="indLevel"><option value="L1">申万一级</option><option value="L2">申万二级</option></select><select id="indMin"><option value="0">全部评分</option><option value="60">综合分≥60</option><option value="70">综合分≥70</option><option value="80">综合分≥80</option></select><input id="indSearch" placeholder="搜索行业 / 代码"><button class="btn" id="exportInd">导出行业CSV</button></div><div class="scoreLegend"><span><i style="background:#14715e"></i>优势 / 向上</span><span><i style="background:#3467a9"></i>中性 / 平稳</span><span><i style="background:#9a6713"></i>偏弱 / 关注</span><span><i style="background:#b84a52"></i>向下 / 高风险</span><span>拥挤度与估值分位按风险反向着色</span></div><div class="tableWrap"><table><thead><tr><th>排名</th><th>行业</th><th>综合分</th><th>价格</th><th>盈利</th><th>盈利质量</th><th>估值分</th><th>拥挤</th><th>估值法/分位</th><th>ROE周期</th><th>高分股</th><th>风险</th></tr></thead><tbody id="indBody"></tbody></table></div></div></section>
+<section id="stocks" class="page"><div class="panel"><div class="panelHead"><div><h2>个股综合评分</h2><div class="sub">按估值状态与利润消化分类；默认显示低估值A股，红利质量仅在独立页签判断</div></div><span class="tag blue" id="resultCount"></span></div><div class="toolbar"><input id="stockSearch" placeholder="搜索代码 / 简称 / 行业"><select id="stockIndustry"><option value="">全部一级行业</option></select><select id="stockMode"><option value="low">低估值（分位＜50%）</option><option value="all">全部A股</option><option value="mid">估值中性（50%—80%）</option><option value="high">高估值（分位≥80%）</option><option value="digest">远期利润透支（28E及以后）</option></select><select id="marketCapFilter"><option value="">全部市值</option><option value="small">0—100亿</option><option value="mid">100—500亿</option><option value="large">500亿以上</option></select><select id="listingFilter"><option value="">上市满一年（默认）</option><option value="all">包含上市未满一年</option><option value="recent">仅上市未满一年</option></select><select id="stockMin"><option value="0">全部评分</option><option value="60">综合分≥60</option><option value="70">综合分≥70</option><option value="80">综合分≥80</option></select><select id="cycleFilter"><option value="">全部ROE周期</option><option>底部反弹</option><option>持续向上</option><option>修复向上</option><option>高位平稳</option><option>低位平稳</option><option>拐头向下</option></select><button class="btn primary" id="exportStocks">导出CSV</button></div><div class="tableWrap"><table><thead><tr><th>排名</th><th>股票</th><th>行业</th><th>综合分</th><th>价格</th><th>盈利</th><th>盈利质量</th><th>估值分位</th><th>利润消化</th><th>27E PE</th><th>拥挤</th><th>解禁</th></tr></thead><tbody id="stockBody"></tbody></table></div><div class="pager"><button class="btn" id="prevPage">上一页</button><span class="sub" id="pageLabel"></span><button class="btn" id="nextPage">下一页</button></div></div></section>
+<section id="crowding" class="page"><div class="cards" style="grid-template-columns:repeat(4,1fr)" id="crowdCards"></div><div class="panel"><div class="panelHead"><div><h2>行业公募持仓拥挤度</h2><div class="sub">行业拥挤度＝40%超配z值＋20%峰值回撤＋20%日均换手率＋20%配置峰值｜z值=Q3配置较2010以来均值偏离（σ）；峰值回撤=配置峰值−当前（撤离越多越安全）；换手率=近63交易日行业成交额/总市值；配置峰值=2010以来最高配置比例（明星记忆）</div></div></div><div class="toolbar"><select id="crowdIndLevel"><option value="L1">申万一级</option><option value="L2">申万二级</option></select><input id="crowdIndSearch" placeholder="搜索行业"></div><div class="tableWrap" style="max-height:520px"><table><thead><tr><th>行业</th><th>公募配置占比</th><th>流通市值占比</th><th>超配(pct)</th><th>超配环比<br>26Q3-26Q2</th><th>超配z值<br>权重40%</th><th>峰值回撤<br>权重20%</th><th>换手率<br>权重20%</th><th>持仓峰值<br>权重20%</th><th>当前仓位*<br>周报</th><th>最新测算超配*<br>周报口径pct</th><th>Q4以来超配变化*<br>pct·括号内主动</th><th>拥挤度</th><th>风险</th><th>安全得分</th></tr></thead><tbody id="crowdIndBody"></tbody></table></div></div><div class="panel"><div class="panelHead"><div><h2>个股公募持仓拥挤度</h2><div class="sub">拥挤度＝40%超配z值＋20%峰值回撤＋20%日均换手率＋20%持仓峰值｜持仓序列来自兴证数据库《A股持仓明细》（2004Q1起91季），撤离越多越安全，换手率为成交额/总市值代理；数值越高越拥挤</div></div><span class="tag blue" id="crowdStockCount"></span></div><div class="toolbar"><input id="crowdStockSearch" placeholder="搜索代码 / 简称 / 行业"><select id="crowdRiskFilter"><option value="">全部风险等级</option><option>极高</option><option>高</option><option>中</option><option>低</option><option>极低</option></select></div><div class="tableWrap" style="max-height:620px"><table><thead><tr><th>股票</th><th>行业</th><th>持有基金数</th><th>公募配置占比</th><th>流通市值占比</th><th>超配(pct)</th><th>超配环比<br>26Q3-26Q2</th><th>超配z值<br>权重40%</th><th>峰值回撤<br>权重20%</th><th>换手率<br>权重20%</th><th>持仓峰值<br>权重20%</th><th>拥挤度</th><th>风险</th></tr></thead><tbody id="crowdStockBody"></tbody></table></div></div><div class="note">口径：2026Q3主动偏股基金A股前十大重仓，截至2026-09-30；2026Q2仅用于同口径环比。个股配置占比按当季重仓股合计归一为100%；超配＝公募配置占比－流通市值占比，正值为超配、负值为低配。拥挤度＝40%超配z值（配置较2010年以来均值的偏离σ，越大越拥挤）＋20%峰值回撤（持仓峰值−当前，撤离越多越安全）＋20%换手率（近63个交易日成交额/总市值）＋20%历史持仓峰值（越高越安全——“明星记忆”），各因子转横截面分位（个股全A、行业同层级）后加权；子项缺失计中性50，从未被重仓的个股持仓峰值计0。带*列为仓位周报动态（截至2026-12-04当周，仅展示不参与打分）；季报披露有滞后，不代表当前实时持仓。</div></section>
+<section id="dividends" class="page"><div class="panel"><h2>红利资产筛选（简化框架）</h2><div class="sub">红利分＝30%拥挤度安全分＋20%ROE与盈利稳定＋20%长期底部＋30%股息率（股息率替代估值性价比）；硬门槛：市值≥100亿＋静态股息率＞3%＋分红覆盖≥100%（FCF/分红优先、缺失回退OCF/分红）；剔除上市未满一年；创业板个股以紫色标签标注</div><div class="cards" style="grid-template-columns:repeat(5,1fr);max-width:1100px" id="divCards"></div><div class="toolbar"><select id="divFilter"><option value="all">全部红利池</option><option value="s70">红利综合分≥70</option><option value="c60">拥挤安全分≥60</option><option value="bull">牛市记忆票</option><option value="chinext">创业板</option></select><button class="btn" id="exportDiv">导出CSV</button></div><div class="tableWrap"><table><thead><tr><th>排名</th><th>股票</th><th>行业</th><th>红利综合分</th><th>股息率(静态)</th><th>股息率分</th><th>拥挤安全分</th><th>ROE稳定分</th><th>长期底部分</th><th>27E股息率</th><th>市值(亿)</th><th>分红覆盖</th></tr></thead><tbody id="divBody"></tbody></table></div></div></section>
+<section id="top50" class="page"><div class="panel"><h2>核心结论</h2><div id="topConclusions" style="display:grid;gap:8px"></div></div><div class="panel"><h2>组合画像统计</h2><div class="sub">TOP50组合特征 · 数据截面2026-11-13</div><div class="tableWrap"><table><thead><tr><th style="width:42%">维度</th><th>数值</th></tr></thead><tbody id="topStatsBody"></tbody></table></div></div><div class="panel"><div class="panelHead"><div><h2>选股名单 TOP50</h2><div class="sub">总市值≥100亿元强制线（不做估值分位硬筛）；按综合分（10%动能＋20%质量＋20%估值＋20%底部＋30%拥挤安全）降序；默认剔除上市未满一年</div></div><button class="btn" id="exportTop50">导出CSV</button></div><div class="tableWrap"><table><thead><tr><th>排名</th><th>股票</th><th>行业</th><th>综合分</th><th>盈利动能</th><th>盈利质量</th><th>估值</th><th>长期底部</th><th>拥挤安全</th><th>27E PE</th><th>27E PB</th><th>市值(亿)</th></tr></thead><tbody id="top50Body"></tbody></table></div></div></section>
 <section id="unlocks" class="page"><div class="panel"><h2>解禁预警</h2><div class="sub">按解禁日期由近至远｜2026-11-13至2027-01-02，解禁比例＞10%｜金额按2026-11-13股价估算，仅预警、不影响评分</div><div class="unlockGrid" id="unlockList" style="margin-top:14px"></div></div></section>
-<section id="method" class="page"><div class="note">“下半年以来”源表公式实际从2026/1/1起算，因此页面统一称为“年初以来”。所有分均转为0—100，缺失的盈利/ROE子项按中性50处理。</div><div class="rules"><div class="rule"><b>价格回撤分 · 5%</b><p>近1月、年初以来、924以来三个区间等权。回测显示行业截面动量/反转无显著前瞻信号（297周IC≈0），故权重由10%降至5%，仅作辅助。仅负收益参与跌幅横截面分位，跌得越深分越高；非负收益该区间计0分，避免把上涨较少当成超跌。</p></div><div class="rule"><b>盈利动能分 · 30%</b><p>内部权重：27E EPS在2021—2027E自身序列的位置20%、27E EPS同比增速的横截面分位15%、27E EPS较上周调整幅度的横截面分位65%。回测显示"当期增速最高"是次年反指（2021-2025五年IC全负），增速子项由30%降至15%，边际上修（变化而非水平）升为65%。源表为周度EPS序列（最新/上周/上上周/上上上周），周度上修取27E最新值较上周的变化。连续上修加分：尾部连续≥2次周度上修盈利分+3分、连续3次+5分（上限100分），奖励上修趋势的持续性。</p></div><div class="rule"><b>ROE质量分 · 5%</b><p>三等分：27E ROE绝对水平、27E－26E ROE变化、27E ROE较上周修正。ROE同样适用连续上修加分：尾部连续≥2次周度上修+3分、连续3次+5分（上限100分）。ROE周期标签仍结合2021—2027E路径判断。回测显示ROE水平与变化近5年无稳定正向贡献，权重由10%降至5%。</p></div><div class="rule"><b>行业估值分 · 35%</b><p>行业估值分＝100－PE/PB历史分位，不再使用估值匹配度。历史分位越低，估值得分越高；仅银行、非银金融、房地产用PB，其余所有行业及个股均用PE。行业不计算个股利润消化指标。</p></div><div class="rule"><b>个股估值与利润消化 · 35%</b><p>估值分位＜50%仍是默认硬筛选。个股估值分=50%便宜程度（100－估值历史分位）+50%利润消化分，两者等权；26E/27E/28E首次回到30x以下分别计100/70/30分，28E仍未消化计0分。到28E才消化给予较大惩罚，28E仍未消化给予更大惩罚。源表仅有年度EPS，消化时间只标到年份，不推算月份。</p></div><div class="rule"><b>公募持仓拥挤度 · 25%</b><p>报告期2026Q3，Q2仅用于同口径环比，不与26H1全持仓直接比较。个股拥挤度=40%超配比例的全A横截面分位+20%持有基金数的全A横截面分位+20%公募A股配置占比的全A横截面分位+20%占流通股比例的全A横截面分位。超配是核心，持有广度、绝对配置和流通盘持仓占比辅助确认。公募超配＝A股配置占比（A股合计归一100%）－同期流通市值占比。行业拥挤度=50%超配比例+50%配置比例2010年以来历史分位。超配（=公募A股配置占比－流通市值占比）在同层级行业内做0—100线性缩放，保留原始差距；历史分位取自身配置比例2010Q1以来的季度序列（数据库同源口径；严格超配历史因缺流通市值序列，以配置分位为代理）。安全得分=100－拥挤度，越拥挤得分越低。带*列为仓位周报动态（来源：公募基金行业仓位周报2026-11-13，占已披露A股前十大重仓股市值比例，主动变化为模型估算、仅一级行业），仅展示不参与打分。未持有个股的四项分位均计0。</p></div><div class="rule"><b>上市历史要求</b><p>默认剔除截至2026-11-13上市未满一年的股票，即上市日期晚于2025-11-13的标的，避免短历史PE/PB分位被误判为长期低估。上市日期来自同花顺iFinD，清单查询于2026-10-30、经2026-11-17复核新增钶锐锶（2026-11-10上市）、经2026-11-23复核新增皇冠新材（2026-11-03）、森峰激光（2026-11-06）、菊乐股份（2026-11-17）；个股页可通过“包含上市未满一年”或“仅上市未满一年”单独查看，不参与默认高分股和行业高分股统计。</p></div><div class="rule"><b>红利资产筛选 · 估值走廊框架</b><p>采用券商策略估值走廊研究框架，辅以"红马"增强标签。初筛门槛：27E ROE≥7%、ROE变异系数（2021—2027E）≤全A个股30%分位、静态股息率与27E股息率均≥2%、分红稳定、27E OCF/DPS≥150%，另要求总市值≥100亿元。定价采用三阶段DDM：一阶段5年（ROE=27E、分红率=近三年均值，g=ROE×留存率、上限6.5%）、二阶段10年（ROE每年衰减2pct、分红率+10pct、上限0.9、g上限4%）、三阶段永续（分红率钳制0.7—0.95、g=2%），贴现率7%；g上限参照框架案例库99只资产（g1最大6.4%），防止高留存成长股被无限外推。理论PB=理论PE×ROE，估值走廊=[0.8,1.2]×理论PB，低于下沿为低估、高于上沿为溢价。盈利波动补偿：应有股息率=3.1%+0.3×(ROE标准差-1.1pp)，水电为基准。综合分=估值折价35%+股息安全边际25%+盈利质量稳定20%+分红可持续20%（均为池内横截面分位）。红马增强标签：26/27/28E EPS同比均＞-5%（成长护航）且ROE变异系数≤全A中位（盈利稳态）。不参与普通个股分类或高分股统计。解禁仅作独立预警，不进入综合评分。</p></div></div></section><div class="foot">数据源：多维数据比较1113.xlsx · 多维比较（2026-11-13）；重仓持股26Q3.xlsx、重仓持股26Q2.xlsx、主动偏股基金数据库_2026Q3.xlsx（2026Q3/Q2前十大重仓）；同花顺iFinD上市日期（2026-10-30查询、2026-11-17复核）｜评分为相对比较工具，不构成投资建议</div></main>
+<section id="method" class="page"><div class="note">综合分＝盈利动能10%＋盈利质量20%＋估值性价比20%＋长期底部20%＋拥挤度安全分30%。所有子分均转换为0—100的横截面分位，缺失子项计中性50。样本剔除：总市值50亿元以下、上市未满一年、盈利数据完全缺失。</div><div class="rules"><div class="rule"><b>盈利动能分 · 10%</b><p>衡量盈利的成长性与边际改善。</p><p>子项：40% 27E EPS同比增速；20% 周度上修（27E最新值较上周，另加连续上修加分：连续≥2周+3分、≥3周+5分）；20% 近7年净利润为正年数（越多越稳）；20% 近7年净利润变异系数（标准差/均值，越低越稳，不足4份年报或均值≤0计中性）。行业不适用净利润稳定性两项（按中性计）。</p></div><div class="rule"><b>盈利质量分 · 20%</b><p>衡量盈利水平与分红保障能力。</p><p>子项：60% ROE历史位置（27E ROE相对自身2021—2025年均值偏离的标准差个数，越高越好，历史点不足3个计中性）；40% 分红覆盖（优先FCF/分红＝TTM经营现金流减资本开支后÷分红总额，缺失回退OCF/分红；分红为0或缺失计中性）。行业不适用分红覆盖（计中性）。</p></div><div class="rule"><b>估值性价比 · 20%</b><p>行业与个股统一口径。</p><p>子项：40% PE便宜分（100－PE历史分位）；40% PB便宜分（100－PB历史分位）；20% 利润消化（26E/27E/28E首次降至PE 30x以下分别计100/70/30分，28E仍未消化计0；行业计中性）。估值硬筛：PE或PB任一历史分位＜50%。</p></div><div class="rule"><b>长期底部分 · 20%</b><p>衡量股价在历史周期中的位置，越接近长期底部得分越高。</p><p>子项：40% 牛市记忆（前复权月线最高价见于2015年、2018上半年或2021年计100，否则0；行业为成分股市值加权占比的分位）；20% 距历史高点回撤（越深越好）；20% 近5年复权累计收益（越低越好，上市不足5年计中性）；20% 924以来涨跌幅（仅负收益计入跌幅分位，非负计0）。行业层面回撤与5年收益按成分股总市值加权。</p></div><div class="rule"><b>拥挤度安全分 · 30%</b><p>衡量机构持仓与交易的拥挤程度，安全分＝100－拥挤度，越拥挤得分越低。</p><p>子项：40% 超配z值（2026Q3配置较2010年以来均值的偏离σ，越大越拥挤）；20% 峰值回撤（持仓峰值－当前值，撤离越多越安全）；20% 换手率（近63个交易日日均成交额/总市值）；20% 历史持仓峰值（2004Q1以来最高配置占比，越高越安全）。个股取全A分位、行业取同层级分位后加权；从未被重仓个股的持仓峰值计0。报告期2026Q3，季报披露有滞后。</p></div><div class="rule"><b>上市历史要求</b><p>默认剔除上市未满一年的股票，避免短历史PE/PB分位失真。个股页可通过“包含/仅看上市未满一年”切换查看，次新股不参与默认高分股统计。</p></div><div class="rule"><b>红利资产筛选</b><p>红利分＝30%拥挤度安全分＋20%ROE与盈利稳定＋20%长期底部＋30%股息率（股息率直接替代估值性价比）。其中ROE与盈利稳定＝50% ROE z值＋25% 近7年净利为正年数＋25% 净利变异系数；拥挤安全分与长期底部分复用主模型个股得分；股息率分为池内横截面分位。</p><p>硬性门槛：总市值≥100亿元、静态股息率＞3%、分红覆盖≥100%（FCF优先、回退OCF），并剔除上市未满一年。创业板入选个股以紫色标签标注。</p></div></div></section><div class="foot">数据源：多维数据比较1113.xlsx · 多维比较（2026-11-13）；重仓持股26Q3.xlsx、重仓持股26Q2.xlsx、主动偏股基金数据库_2026Q3.xlsx（2026Q3/Q2前十大重仓）；同花顺iFinD上市日期（2026-10-30查询、2026-11-17复核）｜评分为相对比较工具，不构成投资建议</div></main>
 <div class="overlay" id="overlay"></div><aside class="drawer" id="drawer"></aside><script id="modelData" type="application/json">__DATA__</script><script>
 const DATA=JSON.parse(document.getElementById('modelData').textContent),SUMMARY=__SUMMARY__,$=id=>document.getElementById(id);
 const fmt=(v,d=1)=>v===null||v===undefined||Number.isNaN(v)?'—':Number(v).toFixed(d),esc=s=>String(s??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
@@ -623,9 +834,8 @@ const valuationPill=(method,pct)=>{const n=Number(pct),tone=pct===null?'toneMid'
 const signed=(v,d=2)=>v===null||v===undefined||Number.isNaN(v)?'—':(v>0?'+':'')+fmt(v,d);
 let stockPage=1,pageSize=60,currentStocks=[],showAllLabels=false;
 function init(){
- $('summaryCards').innerHTML=[['A股样本',SUMMARY.stocks,'剔除上市未满一年 '+SUMMARY.recentIPOs+' 只'],['一级行业',SUMMARY.l1,'二级 '+SUMMARY.l2],['及格行业',SUMMARY.highIndustries,'一级综合分≥60'],['低估值高分股',SUMMARY.highStocks,'综合分≥70且估值分位＜50%'],['红利价值资产池',DATA.divStrategy.poolCount,'估值走廊框架·低估'+DATA.divStrategy.belowFloor+'只'],['解禁预警',SUMMARY.unlock,'独立风险标注']].map(x=>`<div class="card"><div class="label">${x[0]}</div><div class="metric">${x[1]}</div><div class="sub">${x[2]}</div></div>`).join('');
  $('stockIndustry').innerHTML+=[...new Set(DATA.stocks.map(x=>x.industry))].sort().map(x=>`<option>${esc(x)}</option>`).join('');
- const l1=DATA.industries.filter(x=>x.level==='L1');renderScatter(l1);renderTop(l1);renderIndustries();renderStocks();renderCrowding();renderRisks();
+ const l1=DATA.industries.filter(x=>x.level==='L1');renderScatter(l1);renderTop(l1);renderIndustries();renderStocks();renderCrowding();renderRisks();renderTop50Page();
  document.querySelectorAll('.nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.nav button,.page').forEach(x=>x.classList.remove('active'));b.classList.add('active');$(b.dataset.page).classList.add('active')});
  ['indLevel','indMin','indSearch'].forEach(id=>$(id).oninput=renderIndustries);['stockSearch','stockIndustry','stockMode','marketCapFilter','listingFilter','stockMin','cycleFilter'].forEach(id=>$(id).oninput=()=>{stockPage=1;renderStocks()});
  $('prevPage').onclick=()=>{if(stockPage>1){stockPage--;renderStocks()}};$('nextPage').onclick=()=>{if(stockPage*pageSize<currentStocks.length){stockPage++;renderStocks()}};$('exportStocks').onclick=exportStocks;$('exportInd').onclick=exportIndustries;$('divFilter').oninput=renderRisks;$('overlay').onclick=closeDrawer;
@@ -653,40 +863,50 @@ function renderStocks(){currentStocks=filteredStocks();let pages=Math.max(1,Math
 function renderCrowding(){
  $('crowdCards').innerHTML=[['报告期','2026Q3','截至2026-09-30 · 环比26Q2'],['有公募持仓',SUMMARY.heldStocks,'模型A股样本'],['高/极高拥挤行业',SUMMARY.crowdedL1,'申万一级'],['高/极高拥挤个股',SUMMARY.crowdedStocks,'拥挤度≥60']].map(x=>`<div class="card"><div class="label">${x[0]}</div><div class="metric">${x[1]}</div><div class="sub">${x[2]}</div></div>`).join('');
  const iq=$('crowdIndSearch').value.trim(),inds=DATA.industries.filter(x=>x.level===$('crowdIndLevel').value&&(!iq||x.name.includes(iq))).sort((a,b)=>b.crowdRaw-a.crowdRaw);
- $('crowdIndBody').innerHTML=inds.map(x=>`<tr><td><b>${esc(x.name)}</b><div class="sub">${esc(x.code)}</div></td><td>${fmt(x.fundWeightA,2)}%</td><td>${fmt(x.marketCapPct,2)}%</td><td class="${x.overweight>0?'up':'down'}"><b>${signed(x.overweight)}</b></td><td class="${x.overweightChange>0?'up':'down'}">${signed(x.overweightChange)}</td><td>${fmt(x.overweightScore)}</td><td>${fmt(x.histPct)}</td><td>${x.posCurrent!=null?fmt(x.posCurrent,2)+'%':'<span class="sub">—</span>'}</td><td class="${(x.posActive||0)<0?'down':'up'}">${x.posActive!=null?signed(x.posActive):'<span class="sub">—</span>'}</td><td><b>${fmt(x.crowdRaw)}</b>${bar(x.crowdRaw)}</td><td>${tag(x.crowdRisk,x.crowdRaw>=60?'amber':'blue')}</td><td>${fmt(x.crowdScore)}</td></tr>`).join('')||'<tr><td colspan="10" class="empty">无匹配行业</td></tr>';
+ $('crowdIndBody').innerHTML=inds.map(x=>`<tr><td><b>${esc(x.name)}</b><div class="sub">${esc(x.code)}</div></td><td>${fmt(x.fundWeightA,2)}%</td><td>${fmt(x.marketCapPct,2)}%</td><td class="${x.overweight>0?'up':'down'}"><b>${signed(x.overweight)}</b></td><td class="${x.overweightChange>0?'up':'down'}">${signed(x.overweightChange)}</td><td>${x.owZ!=null?signed(x.owZ,2)+'σ':'—'}</td><td>${x.peakDrop!=null?fmt(x.peakDrop,2):'—'}</td><td>${x.turnover3m!=null?fmt(x.turnover3m,2)+'%':'—'}</td><td>${x.peakShare!=null?fmt(x.peakShare,2)+'%':'—'}</td><td>${x.posCurrent!=null?fmt(x.posCurrent,2)+'%':'<span class="sub">—</span>'}</td><td>${x.posOW!=null?`<b class="${x.posOW>=8?'up':x.posOW>=0?'':'down'}">${signed(x.posOW)}</b>`:'<span class="sub">—</span>'}</td><td class="${(x.posQ4||0)<0?'down':'up'}">${x.posQ4!=null?`<b>${signed(x.posQ4)}</b>（${signed(x.posActive)}）`:'<span class="sub">—</span>'}</td><td><b>${fmt(x.crowdRaw)}</b>${bar(x.crowdRaw)}</td><td>${tag(x.crowdRisk,x.crowdRaw>=60?'amber':'blue')}</td><td>${fmt(x.crowdScore)}</td></tr>`).join('')||'<tr><td colspan="15" class="empty">无匹配行业</td></tr>';
  const q=$('crowdStockSearch').value.trim().toLowerCase(),risk=$('crowdRiskFilter').value,rows=DATA.stocks.filter(x=>!x.recentIPO&&(!risk||x.crowdRisk===risk)&&(!q||(x.code+x.name+x.industry+x.subindustry).toLowerCase().includes(q))).sort((a,b)=>b.crowdRaw-a.crowdRaw);
- const dist=['极高','高','中','低','极低'].map(k=>k+(rows.filter(x=>x.crowdRisk===k).length)).join(' / ');$('crowdStockCount').textContent=rows.length+' 只｜'+dist;$('crowdStockBody').innerHTML=rows.map(x=>`<tr><td><b class="click" onclick="openStock('${x.code}')">${esc(x.name)}</b><div class="sub">${x.code}</div></td><td>${esc(x.industry)}</td><td>${fmt(x.fundCount,0)}</td><td>${fmt(x.fundWeightA,3)}%</td><td>${fmt(x.marketCapPct,3)}%</td><td class="${x.overweight>0?'up':'down'}"><b>${signed(x.overweight,3)}</b></td><td class="${x.overweightChange>0?'up':'down'}">${x.hasFundHolding&&!x.hasPrevFundHolding?'新进':signed(x.overweightChange,3)}</td><td>${fmt(x.freeFloat,2)}%</td><td><b>${fmt(x.crowdRaw)}</b></td><td>${tag(x.crowdRisk,x.crowdRaw>=60?'amber':'blue')}</td></tr>`).join('')||'<tr><td colspan="10" class="empty">无匹配股票</td></tr>';
+ const dist=['极高','高','中','低','极低'].map(k=>k+(rows.filter(x=>x.crowdRisk===k).length)).join(' / ');$('crowdStockCount').textContent=rows.length+' 只｜'+dist;$('crowdStockBody').innerHTML=rows.map(x=>`<tr><td><b class="click" onclick="openStock('${x.code}')">${esc(x.name)}</b><div class="sub">${x.code}</div></td><td>${esc(x.industry)}</td><td>${fmt(x.fundCount,0)}</td><td>${fmt(x.fundWeightA,3)}%</td><td>${fmt(x.marketCapPct,3)}%</td><td class="${x.overweight>0?'up':'down'}"><b>${signed(x.overweight,3)}</b></td><td class="${x.overweightChange>0?'up':'down'}">${x.hasFundHolding&&!x.hasPrevFundHolding?'新进':signed(x.overweightChange,3)}</td><td>${x.owZ!=null?signed(x.owZ,2)+'σ':'—'}</td><td>${x.peakDrop!=null?fmt(x.peakDrop,2):'—'}</td><td>${x.turnover3m!=null?fmt(x.turnover3m,2)+'%':'—'}</td><td>${x.peakShare!=null?fmt(x.peakShare,2)+'%':'—'}</td><td><b>${fmt(x.crowdRaw)}</b></td><td>${tag(x.crowdRisk,x.crowdRaw>=60?'amber':'blue')}</td></tr>`).join('')||'<tr><td colspan="13" class="empty">无匹配股票</td></tr>';
 }
-function renderRisks(){const DS=DATA.divStrategy,list=DS.list||[];$('divCards').innerHTML=[['价值资产池',DS.poolCount,'六道门槛初筛'],['低于走廊下沿',DS.belowFloor,'PB＜0.8×理论PB'],['走廊内',DS.inCorridor,'0.8—1.2×理论PB'],['高于走廊上沿',DS.aboveCap,'PB＞1.2×理论PB'],['红马增强',DS.redHorseN,'成长护航＋盈利稳态']].map(x=>`<div class="card"><div class="label">${x[0]}</div><div class="metric">${x[1]}</div><div class="sub">${x[2]}</div></div>`).join('');const f=$('divFilter').value,rows=list.filter(x=>f==='all'||f==='low'&&x.corridor==='低于下沿'||f==='in'&&x.corridor==='走廊内'||f==='high'&&x.corridor==='高于上沿'||f==='rh'&&x.redHorse||f==='chinext'&&x.corridor==='低于下沿'&&x.chinext);const corrTag=c=>c==='低于下沿'?tag(c,'green'):c==='高于上沿'?tag(c,'red'):tag(c,'blue');$('divBody').innerHTML=rows.map(x=>`<tr><td>${x.rank}</td><td><b class="click" onclick="openStock('${x.code}')">${esc(x.name)}</b>${x.chinext&&x.corridor==='低于下沿'?' '+tag('创业板低估','purple'):x.chinext?' '+tag('创业板','purple'):''}</td><td>${esc(x.industry)}</td><td><b class="${x.score>=70?'up':''}">${fmt(x.score,1)}</b></td><td>${fmt(x.valScore,0)}</td><td>${fmt(x.yieldScore,0)}</td><td>${fmt(x.ratio,2)}</td><td>${corrTag(x.corridor)}</td><td>${fmt(x.theoryPB,2)}</td><td class="up"><b>${fmt(x.yield27,2)}%</b></td><td>${fmt(x.reqYield,2)}%</td><td class="${x.excessYield>=0?'up':'down'}">${signed(x.excessYield)}</td><td>${fmt(x.roe27,1)}%</td><td>${fmt(x.roeCV,2)}</td><td>${fmt(x.payout,0)}%</td><td>${x.coverage!=null?fmt(x.coverage,0)+'%':'—'}</td><td>${x.redHorse?tag('红马','green'):x.growthTag?tag('成长护航','amber'):''}</td></tr>`).join('')||'<tr><td colspan="17" class="empty">无匹配股票</td></tr>';$('exportDiv').onclick=()=>csvDownload('红利资产池_20261120.csv',[['排名','代码','简称','行业','红利综合分','估值折价分','股息边际分','盈利质量分','分红可持续分','27PB/理论PB','走廊位置','理论PE','理论PB','27PB','27E股息率%','应有股息率%','超额pct','ROE27E%','ROE波动CV','ROE标准差','平均分红率%','OCF/DPS%','红马标签'],...rows.map(x=>[x.rank,x.code,x.name,x.industry,fmt(x.score,1),fmt(x.valScore,0),fmt(x.yieldScore,0),fmt(x.qualityScore,0),fmt(x.sustainScore,0),fmt(x.ratio,2),x.corridor,fmt(x.theoryPE,1),fmt(x.theoryPB,2),fmt(x.pb27,2),fmt(x.yield27,2),fmt(x.reqYield,2),signed(x.excessYield),fmt(x.roe27,1),fmt(x.roeCV,2),fmt(x.roeSD,2),fmt(x.payout,0),x.coverage!=null?fmt(x.coverage,0):'',x.redHorse?'是':'否'])]);$('unlockList').innerHTML=DATA.stocks.filter(x=>x.unlockAlert&&!x.recentIPO).sort((a,b)=>a.unlockDate.localeCompare(b.unlockDate)||b.unlockRatio-a.unlockRatio).map(x=>`<div class="unlockItem"><b class="click" onclick="openStock('${x.code}')">${esc(x.name)}</b><span style="float:right">${tag(fmt(x.unlockRatio,2)+'%','amber')}</span><div class="sub">${x.code} · ${esc(x.industry)}</div><div style="display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin-top:8px"><b>${x.unlockDate}</b><span class="sub">解禁金额 <b style="color:#a66716">${fmt(x.unlockAmount,1)}亿元</b></span></div></div>`).join('')}
+function renderTop50Page(){const T=DATA.top50,st=T.stats,list=T.list||[];const evac=st.evacuation!=null?st.evacuation.toFixed(2):'—';const pc=y=>st['peak'+y];
+$('topConclusions').innerHTML=['① <b>选股标准：</b>剔除上市未满一年，总市值≥100亿元强制线（不做估值分位硬筛），按综合分（盈利动能10%＋盈利质量20%＋估值性价比20%＋长期底部20%＋拥挤度安全分30%）降序取前50。','② <b>组合画像：</b>覆盖申万一级 '+st.industries+' 个行业；牛市记忆票 '+st.bullTopN+' 只（见顶2015年'+st.peak2015+'只 / 2018上半年'+st.peak2018+'只 / 2021年'+st.peak2021+'只）；平均距高点回撤 '+(st.avgDrawdown!=null?st.avgDrawdown.toFixed(1)+'%':'—')+'，深回撤＋牛市记忆是入榜的重要特征。','③ <b>拥挤度视角：</b>公募配置峰值均值 '+(st.avgPeakShare!=null?st.avgPeakShare.toFixed(2)+'%':'—')+' → 当前 '+(st.avgFundWeightA!=null?st.avgFundWeightA.toFixed(2)+'%':'—')+'（撤离 '+evac+' pct）；近三月日均换手率中位数约 '+(st.medTurnover!=null?st.medTurnover.toFixed(2)+'%':'—')+'——组合整体处于公募低配、成交降温状态，拥挤度安全分（权重30%）贡献主要超额。','④ <b>估值与体量（vs 全A）：</b>TOP50池 27E PE中位数 '+(st.medPE!=null?st.medPE.toFixed(1)+'倍':'—')+'、PB中位数 '+(st.medPB!=null?st.medPB.toFixed(2)+'倍':'—')+'、市值中位数约 '+(st.medMcap!=null?Math.round(st.medMcap).toLocaleString()+'亿元':'—')+'；全A样本 '+st.allA.n+'只对应 '+(st.allA.medPE!=null?st.allA.medPE.toFixed(1)+'倍':'—')+' / '+(st.allA.medPB!=null?st.allA.medPB.toFixed(2)+'倍':'—')+' / '+(st.allA.medMcap!=null?Math.round(st.allA.medMcap).toLocaleString()+'亿元':'—')+'——TOP50池PE较全A '+(st.medPE/st.allA.medPE*100-1>=0?'溢价':'折价 ')+Math.abs(st.medPE/st.allA.medPE*100-1).toFixed(0)+'%、拥挤安全分中位 '+fmt(st.medCrowd,0)+' vs 全A '+fmt(st.allA.medCrowd,0)+'、牛市记忆占比 '+st.bullTopN*2+'% vs 全A '+st.allA.bullPct+'%。','⑤ <b>五维中位分：</b>盈利动能 '+fmt(st.medProfit,0)+' / 盈利质量 '+fmt(st.medRoe,0)+' / 估值 '+fmt(st.medVal,0)+' / 长期底部 '+fmt(st.medPrice,0)+' / 拥挤安全 '+fmt(st.medCrowd,0)+'（综合分中位 '+fmt(st.medTotal,1)+'）；红利资产页'+DATA.divStrategy.poolCount+'只红利池（覆盖'+DATA.divStrategy.industries+'个行业）可作低波动叠加。'].map(t=>`<p style="margin:0;font-size:13.5px;line-height:1.75">${t}</p>`).join('');
+$('topStatsBody').innerHTML=[['覆盖申万一级行业',st.industries+' 个'],['见顶年份分布（牛市记忆）',st.bullTopN+' 只：2015年'+st.peak2015+' / 2018H1 '+st.peak2018+' / 2021年'+st.peak2021],['平均距高点回撤',st.avgDrawdown!=null?st.avgDrawdown.toFixed(1)+'%':'—'],['基金持仓峰值均值→当前均值',(st.avgPeakShare!=null?st.avgPeakShare.toFixed(2)+'%':'—')+' → '+(st.avgFundWeightA!=null?st.avgFundWeightA.toFixed(2)+'%':'—')+'（撤离 '+evac+' pct）'],['近三月日均换手率中位数','约 '+(st.medTurnover!=null?st.medTurnover.toFixed(2)+'%':'—')],['市值中位数','约 '+(st.medMcap!=null?Math.round(st.medMcap).toLocaleString():'—')+' 亿元'],['PB(27E)中位数',st.medPB!=null?st.medPB.toFixed(2)+' 倍':'—'],['PE(27E)中位数',st.medPE!=null?st.medPE.toFixed(1)+' 倍':'—'],['综合分中位数',fmt(st.medTotal,1)],['五维中位分（动能/质量/估值/底部/拥挤）',fmt(st.medProfit,0)+' / '+fmt(st.medRoe,0)+' / '+fmt(st.medVal,0)+' / '+fmt(st.medPrice,0)+' / '+fmt(st.medCrowd,0)],['市值强制线','总市值≥100亿元（候选池 '+st.candCount+' 只，不做估值分位硬筛）'],['全A对照中位数（PE/PB/市值）',(st.allA.medPE!=null?st.allA.medPE.toFixed(1):'—')+'倍 / '+(st.allA.medPB!=null?st.allA.medPB.toFixed(2):'—')+'倍 / '+(st.allA.medMcap!=null?Math.round(st.allA.medMcap).toLocaleString():'—')+'亿元']].map(x=>`<tr><td><b>${x[0]}</b></td><td>${x[1]}</td></tr>`).join('');
+$('top50Body').innerHTML=list.map(x=>`<tr><td>${x.rank}</td><td><b class="click" onclick="openStock('${x.code}')">${esc(x.name)}</b>${x.bullTop?' '+tag('牛市记忆','green'):''}</td><td>${esc(x.industry)}</td><td><b class="${x.totalScore>=70?'up':''}">${fmt(x.totalScore,1)}</b></td><td>${fmt(x.profitScore,0)}</td><td>${fmt(x.roeScore,0)}</td><td>${fmt(x.valuationScore,0)}</td><td>${fmt(x.priceScore,0)}</td><td>${fmt(x.crowdScore,0)}</td><td>${fmt(x.pe27,1)}x</td><td>${fmt(x.pb27,2)}</td><td>${fmt(x.marketCap,0)}</td></tr>`).join('')||'<tr><td colspan="12" class="empty">无匹配股票</td></tr>';
+$('exportTop50').onclick=()=>csvDownload('TOP50组合_20261113.csv',[['排名','代码','简称','行业','综合分','盈利动能','盈利质量','估值','长期底部','拥挤安全','27E PE','27E PB','总市值(亿)','静态股息率%','距高点回撤%','见顶日期','牛市记忆'],...list.map(x=>[x.rank,x.code,x.name,x.industry,fmt(x.totalScore,1),fmt(x.profitScore,0),fmt(x.roeScore,0),fmt(x.valuationScore,0),fmt(x.priceScore,0),fmt(x.crowdScore,0),fmt(x.pe27,1),fmt(x.pb27,2),fmt(x.marketCap,0),x.staticYield!=null?fmt(x.staticYield,2):'',x.drawdown!=null?fmt(x.drawdown,1):'',x.peakDate||'',x.bullTop?'是':'否'])]);}
+function renderRisks(){const DS=DATA.divStrategy,list=DS.list||[];$('divCards').innerHTML=[['红利资产池',DS.poolCount,'三道硬门槛'],['红利综合分≥70',DS.score70,'30%拥挤+20%质量+20%底部+30%股息'],['平均静态股息率',DS.avgYield!=null?DS.avgYield.toFixed(2)+'%':'—','硬门槛＞3%'],['牛市记忆票',DS.bullTopN,'高点落2015/2018H1/2021'],['覆盖一级行业',DS.industries,'非传统红利来源']].map(x=>`<div class="card"><div class="label">${x[0]}</div><div class="metric">${x[1]}</div><div class="sub">${x[2]}</div></div>`).join('');const f=$('divFilter').value,rows=list.filter(x=>f==='all'||f==='s70'&&x.score>=70||f==='c60'&&x.crowdScore>=60||f==='bull'&&x.bullTop||f==='chinext'&&x.chinext);$('divBody').innerHTML=rows.map(x=>`<tr><td>${x.rank}</td><td><b class="click" onclick="openStock('${x.code}')">${esc(x.name)}</b>${x.chinext?' '+tag('创业板','purple'):''}</td><td>${esc(x.industry)}</td><td><b class="${x.score>=70?'up':''}">${fmt(x.score,1)}</b></td><td class="up"><b>${fmt(x.staticYield,2)}%</b></td><td>${fmt(x.yieldScore,0)}</td><td>${fmt(x.crowdScore,1)}</td><td>${fmt(x.qualScore,1)}</td><td>${fmt(x.priceScore,1)}</td><td>${x.yield27!=null?fmt(x.yield27,2)+'%':'—'}</td><td>${fmt(x.marketCap,0)}</td><td>${x.coverage!=null?fmt(x.coverage,0)+'%':'—'}</td></tr>`).join('')||'<tr><td colspan="12" class="empty">无匹配股票</td></tr>';$('exportDiv').onclick=()=>csvDownload('红利资产池_20261120.csv',[['排名','代码','简称','行业','红利综合分','静态股息率%','股息率分','拥挤安全分','ROE稳定分','长期底部分','27E股息率%','ROE27E%','ROE z(σ)','净利为正年数(近7年)','净利CV','总市值(亿)','有效分红覆盖%','牛市记忆','创业板'],...rows.map(x=>[x.rank,x.code,x.name,x.industry,fmt(x.score,1),fmt(x.staticYield,2),fmt(x.yieldScore,1),fmt(x.crowdScore,2),fmt(x.qualScore,1),fmt(x.priceScore,2),x.yield27!=null?fmt(x.yield27,2):'',x.roe27!=null?fmt(x.roe27,1):'',x.roeZ!=null?signed(x.roeZ,2):'',x.npPosYears!=null?x.npPosYears:'',x.npCv!=null?fmt(x.npCv,2):'',fmt(x.marketCap,0),x.coverage!=null?fmt(x.coverage,0):'',x.bullTop?'是':'否',x.chinext?'是':'否'])]);$('unlockList').innerHTML=DATA.stocks.filter(x=>x.unlockAlert&&!x.recentIPO).sort((a,b)=>a.unlockDate.localeCompare(b.unlockDate)||b.unlockRatio-a.unlockRatio).map(x=>`<div class="unlockItem"><b class="click" onclick="openStock('${x.code}')">${esc(x.name)}</b><span style="float:right">${tag(fmt(x.unlockRatio,2)+'%','amber')}</span><div class="sub">${x.code} · ${esc(x.industry)}</div><div style="display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin-top:8px"><b>${x.unlockDate}</b><span class="sub">解禁金额 <b style="color:#a66716">${fmt(x.unlockAmount,1)}亿元</b></span></div></div>`).join('')}
 function openIndustryStocks(name){closeDrawer();document.querySelector('[data-page="stocks"]').click();let isL1=DATA.stocks.some(s=>s.industry===name);$('stockIndustry').value=isL1?name:'';$('stockSearch').value=isL1?'':name;$('stockMode').value='all';$('listingFilter').value='';stockPage=1;renderStocks()}
 function openIndustry(name){
  const x=DATA.industries.find(d=>d.name===name);if(!x)return;
  const level=x.level==='L1'?'申万一级':'申万二级',parent=x.level==='L2'&&x.parent?` · 所属 ${esc(x.parent)}`:'';
- $('drawer').innerHTML=`<button class="close" onclick="closeDrawer()">×</button><div class="eyebrow" style="color:#748094">INDUSTRY SCORE</div><h2>${esc(x.name)} <span class="sub">${esc(x.code)}</span></h2><div>${tag(level,'blue')} ${tag(x.cycle,'blue')} ${tag('拥挤'+x.crowdRisk,x.crowdRaw>=60?'amber':'blue')}</div><p class="sub">行业综合评分第 ${x.rank} 名${parent}</p><button class="btn primary" onclick="openIndustryStocks('${esc(x.name)}')">查看成分股（${x.stockCount}只）</button><div class="detailGrid" style="margin-top:14px"><div class="card"><div class="label">综合分</div><div class="metric up">${fmt(x.totalScore)}</div></div><div class="card"><div class="label">${x.method}估值分位</div><div class="metric">${fmt(x.valPct)}%</div></div><div class="card"><div class="label">公募拥挤度</div><div class="metric">${fmt(x.crowdRaw)}</div></div><div class="card"><div class="label">低估值高分股</div><div class="metric">${x.highScoreCount}/${x.stockCount}</div></div></div>${dimensions(x)}<h3>ROE周期路径（%）</h3><div class="miniChart">${roeChart(x)}</div><div class="panel" style="padding:13px"><b>ROE质量分解 · ${fmt(x.roeScore)}分</b><p class="sub">26E / 27E ROE：${fmt(x.roe26)}% / ${fmt(x.roe27)}%；27E－26E：${signed(x.roeDelta)}pct；27E较上周：${signed(x.roeRev)}pct；连续周度上修 ${x.roeStreak||0} 次。</p><p class="sub">27E水平分位 ${fmt(x.roe27Score)}＋同比变化分位 ${fmt(x.roeDeltaScore)}＋周度修正分位 ${fmt(x.roeRevScore)}，三项等权；连续上修加分 +${fmt(x.roeBonus,0)}。</p></div><div class="panel" style="padding:13px"><b>盈利动能分解 · ${fmt(x.profitScore)}分</b><p class="sub">27E EPS：${fmt(x.eps27,3)}；27E同比增速：${signed(x.epsGrowth)}%；27E EPS较上周：${signed(x.epsRev)}%；连续周度上修 ${x.epsStreak||0} 次。</p><p class="sub">绝对景气 ${fmt(x.epsLevelRaw)} × 20%＋盈利增速分位 ${fmt(x.epsGrowthScore)} × 15%＋周度上修分位 ${fmt(x.epsRevScore)} × 65%；连续上修加分 +${fmt(x.profitBonus,0)}（连续≥2次+3分、3次+5分）。</p></div><div class="panel" style="padding:13px"><b>估值详情 · ${fmt(x.valuationScore)}分</b><p class="sub">估值方法：${x.method}；当前${x.method}：${fmt(x.valMultiple)}x；历史分位：${fmt(x.valPct)}%。</p><p class="sub">行业估值得分＝100－历史分位，不计算个股利润消化指标。仅银行、非银金融、房地产采用PB，其余采用PE。</p></div><div class="panel" style="padding:13px"><b>价格回撤分解 · ${fmt(x.priceScore)}分</b><p class="sub">近1月：${signed(x.month)}%，得分 ${fmt(x.monthScore)}；年初以来：${signed(x.ytd)}%，得分 ${fmt(x.ytdScore)}；924以来：${signed(x.since924)}%，得分 ${fmt(x.since924Score)}。</p><p class="sub">三个区间等权；仅实际下跌区间参与跌幅分位，非负收益区间计0分。</p></div><div class="panel" style="padding:13px"><b>2026Q3公募持仓拥挤度</b><p class="sub">公募A股配置占比 ${fmt(x.fundWeightA,2)}%；流通市值占比 ${fmt(x.marketCapPct,2)}%；超配 <b class="${x.overweight>0?'up':'down'}">${signed(x.overweight)}pct</b>。</p><p class="sub">较26Q2：配置 ${signed(x.fundWeightChange)}pct；超配 ${signed(x.overweightChange)}pct；拥挤度 ${signed(x.crowdChange)}（26Q2为 ${fmt(x.prevCrowdRaw)}）。</p><p class="sub">拥挤度 ${fmt(x.crowdRaw)}＝超配得分 ${fmt(x.overweightScore)} × 50%＋历史分位 ${fmt(x.histPct)} × 50%（超配在同层级内线性缩放0—100；历史分位=自身配置比例2010Q1以来季度序列分位，配置口径代理超配）；安全得分 ${fmt(x.crowdScore)}。</p>${x.posCurrent!=null?`<p class="sub">仓位周报动态（仅展示）：当前仓位 ${fmt(x.posCurrent,2)}%（占已披露前十大重仓市值）；930以来主动变化 ${signed(x.posActive)}pct；本周主动 ${signed(x.posWeek)}pct。来源：公募基金行业仓位周报（2026-11-13）。</p>`:''}</div><div class="panel" style="padding:13px"><b>成分股与风险统计</b><p class="sub">上市满一年成分股 ${x.stockCount}只；综合分≥70且估值分位＜50%的低估值高分股 ${x.highScoreCount}只；未来两个月解禁预警 ${x.unlockCount}只；另剔除上市未满一年 ${x.recentIPOCount}只。</p></div>`;
+ $('drawer').innerHTML=`<button class="close" onclick="closeDrawer()">×</button><div class="eyebrow" style="color:#748094">INDUSTRY SCORE</div><h2>${esc(x.name)} <span class="sub">${esc(x.code)}</span></h2><div>${tag(level,'blue')} ${tag(x.cycle,'blue')} ${tag('拥挤'+x.crowdRisk,x.crowdRaw>=60?'amber':'blue')}</div><p class="sub">行业综合评分第 ${x.rank} 名${parent}</p><button class="btn primary" onclick="openIndustryStocks('${esc(x.name)}')">查看成分股（${x.stockCount}只）</button><div class="detailGrid" style="margin-top:14px"><div class="card"><div class="label">综合分</div><div class="metric up">${fmt(x.totalScore)}</div></div><div class="card"><div class="label">${x.method}估值分位</div><div class="metric">${fmt(x.valPct)}%</div></div><div class="card"><div class="label">拥挤度</div><div class="metric">${fmt(x.crowdRaw)}</div></div><div class="card"><div class="label">低估值高分股</div><div class="metric">${x.highScoreCount}/${x.stockCount}</div></div></div>${dimensions(x)}<h3>ROE周期路径（%）</h3><div class="miniChart">${roeChart(x)}</div><div class="panel" style="padding:13px"><b>盈利质量分解 · ${fmt(x.roeScore)}分</b><p class="sub">27E ROE ${fmt(x.roe27)}%；较2021—2025实际年度均值 <b class="${(x.roeZ||0)>0?'up':'down'}">${x.roeZ!=null?signed(x.roeZ,2)+'σ':'—'}</b>（得分 ${fmt(x.roeZScore)}）×60%＋现金分红覆盖 ${fmt(x.ocfDivScore)} ×40%（行业不适用，计中性50）。</p><p class="sub">ROE z＝27E较2021—2025实际年度均值/标准差偏离，历史点不足3个计中性；分红覆盖仅个股适用。</p></div><div class="panel" style="padding:13px"><b>盈利动能分解 · ${fmt(x.profitScore)}分</b><p class="sub">27E同比增速：${signed(x.epsGrowth)}%（得分 ${fmt(x.epsGrowthScore)}）×40%＋周度上修 ${signed(x.epsRev)}%（得分 ${fmt(x.epsRevScore)}）×20%${x.npPosYears!=null?'＋近7年净利为正 '+x.npPosYears+'/7 年（得分 '+fmt(x.npPosYearsScore)+'）×20%＋净利CV '+(x.npCv!=null?fmt(x.npCv,2):'—')+'（得分 '+fmt(x.npCvScore)+'）×20%':'＋净利稳定性（行业不适用）计中性 ×40%'}；连续上修加分 +${fmt(x.profitBonus,0)}（连续≥2次+3分、3次+5分）。</p><p class="sub">净利稳定性＝2019—2025年报归母净利润：为正年数（越多越稳）与变异系数（越低越稳）各占一半。</p></div><div class="panel" style="padding:13px"><b>估值详情 · ${fmt(x.valuationScore)}分</b><p class="sub">PE分位 ${fmt(x.pePct)}%（便宜分 ${fmt(x.pePct!=null?fmt(100-x.pePct,1):'50')}）×30%＋PB分位 ${fmt(x.pbPct)}%（便宜分 ${fmt(x.pbPct!=null?fmt(100-x.pbPct,1):'50')}）×30%＋利润消化得分 ${fmt(x.method==='PE'||true?(x.digestScore!=null?fmt(x.digestScore):'50'):'50')} ×20%（合计80分归一化）。</p><p class="sub">不再区分PE/PB适用方法，两项分位并用；消化=26E/27E/28E首次PE<30x分别计100/70/30，28E仍未消化计0（行业计中性50）。</p></div><div class="panel" style="padding:13px"><b>长期底部分解 · ${fmt(x.priceScore)}分</b><p class="sub">牛市记忆成分占比 ${fmt(x.bullTop,1)}%（得分 ${fmt(x.bullTopScore)}）×40%＋距高点回撤 ${x.drawdown!=null?fmt(x.drawdown,2)+'%':'—'}（得分 ${fmt(x.drawdownScore)}）×20%＋近5年收益 ${x.ret5y!=null?signed(x.ret5y)+'%':'—'}（得分 ${fmt(x.ret5yScore)}）×20%＋924以来 ${signed(x.since924)}%（得分 ${fmt(x.since924Score)}）×20%。</p><p class="sub">行业回撤与5年收益为成分股总市值加权；牛市记忆=见顶于2015/2018H1/2021牛市窗口的成分股市值占比；924以来仅负收益参与分位。</p></div><div class="panel" style="padding:13px"><b>2026Q3拥挤度</b><p class="sub">公募A股配置占比 ${fmt(x.fundWeightA,2)}%；流通市值占比 ${fmt(x.marketCapPct,2)}%；超配 <b class="${x.overweight>0?'up':'down'}">${signed(x.overweight)}pct</b>。</p><p class="sub">较26Q2：配置 ${signed(x.fundWeightChange)}pct；超配 ${signed(x.overweightChange)}pct；拥挤度 ${signed(x.crowdChange)}（26Q2为 ${fmt(x.prevCrowdRaw)}）。</p><p class="sub">拥挤度 ${fmt(x.crowdRaw)}＝40%×超配z值 ${x.owZ!=null?signed(x.owZ,2)+'σ':'—'}（Q3配置较2010年以来均值偏离，越大越拥挤）＋20%×峰值回撤 ${x.peakDrop!=null?fmt(x.peakDrop,2):'—'}pp（持仓峰值−当前，撤离越多越安全）＋20%×日均换手率 ${x.turnover3m!=null?fmt(x.turnover3m,2)+'%':'—'}（近63交易日成交额/总市值）＋20%×配置峰值 ${x.peakShare!=null?fmt(x.peakShare,2)+'%':'—'}（历史最高配置，明星记忆）；安全得分 ${fmt(x.crowdScore)}。</p>${x.posCurrent!=null?`<p class="sub">仓位周报动态（仅展示）：当前仓位 ${fmt(x.posCurrent,2)}%（占已披露前十大重仓市值）；最新测算超配 ${signed(x.posOW)}pct（周报基准口径）；Q4以来仓位/超配变化 ${signed(x.posQ4)}pct，其中主动 ${signed(x.posActive)}pct、本周主动 ${signed(x.posWeek)}pct。来源：公募基金行业仓位周报（2026-12-04）。</p>`:''}</div><div class="panel" style="padding:13px"><b>成分股与风险统计</b><p class="sub">上市满一年成分股 ${x.stockCount}只；综合分≥70且PE或PB分位＜50%的低估值高分股 ${x.highScoreCount}只；未来两个月解禁预警 ${x.unlockCount}只；另剔除上市未满一年 ${x.recentIPOCount}只。</p></div>`;
  $('drawer').classList.add('open');$('overlay').classList.add('open')
 }
-function dimensions(x){return[['价格回撤',x.priceScore],['盈利动能',x.profitScore],['ROE质量',x.roeScore],['估值性价比',x.valuationScore],['公募拥挤安全分',x.crowdScore]].map(d=>`<div class="dim"><div class="dimHead"><span>${d[0]}</span><b>${fmt(d[1])}</b></div><div class="track"><i style="width:${d[1]}%"></i></div></div>`).join('')}
+function dimensions(x){return[['长期底部',x.priceScore],['盈利动能',x.profitScore],['盈利质量',x.roeScore],['估值性价比',x.valuationScore],['拥挤度安全分',x.crowdScore]].map(d=>`<div class="dim"><div class="dimHead"><span>${d[0]}</span><b>${fmt(d[1])}</b></div><div class="track"><i style="width:${d[1]}%"></i></div></div>`).join('')}
 function roeChart(x){const years=['21','22','23','24','25','26E','27E','28E'],vals=x.roe,valid=vals.filter(v=>v!==null),min=Math.min(...valid,0),max=Math.max(...valid,1),W=450,H=175,P=27,y=v=>H-P-(v-min)/(max-min)*(H-2*P);let s=`<svg viewBox="0 0 ${W} ${H}" width="100%" height="100%"><line x1="${P}" y1="${y(0)}" x2="${W-P}" y2="${y(0)}" stroke="#ccd3dd"/>`;let pts=vals.map((v,i)=>v===null?null:`${P+i*(W-2*P)/7},${y(v)}`).filter(Boolean).join(' ');s+=`<polyline points="${pts}" fill="none" stroke="#3467c9" stroke-width="2.5"/>`;vals.forEach((v,i)=>{if(v===null)return;let cx=P+i*(W-2*P)/7;s+=`<circle cx="${cx}" cy="${y(v)}" r="4" fill="${i===6?'#c83c45':'#3467c9'}"/><text x="${cx}" y="${y(v)-8}" text-anchor="middle" font-size="10" fill="#596579">${fmt(v)}</text><text x="${cx}" y="${H-6}" text-anchor="middle" font-size="10" fill="#596579">${years[i]}</text>`});return s+'</svg>'}
-function openStock(code){const x=DATA.stocks.find(s=>s.code===code);if(!x)return;$('drawer').innerHTML=`<button class="close" onclick="closeDrawer()">×</button><div class="eyebrow" style="color:#748094">STOCK SCORE</div><h2>${esc(x.name)} <span class="sub">${x.code}</span></h2><div>${tag(x.cycle,'blue')} ${tag(x.digestLabel,x.digestRisk==='低'?'green':'amber')} ${tag('拥挤'+x.crowdRisk,x.crowdRaw>=60?'amber':'blue')} ${x.recentIPO?tag('上市未满一年 '+x.listingDate,'amber'):''}</div><div class="detailGrid"><div class="card"><div class="label">综合分</div><div class="metric up">${fmt(x.totalScore)}</div></div><div class="card"><div class="label">估值分位</div><div class="metric">${fmt(x.valPct)}%</div></div><div class="card"><div class="label">27E PE</div><div class="metric">${fmt(x.pe27)}x</div></div><div class="card"><div class="label">28E PE</div><div class="metric">${fmt(x.pe28)}x</div></div></div>${dimensions(x)}<div class="panel" style="padding:13px"><b>利润消化路径</b><p class="sub">26E / 27E / 28E PE：${fmt(x.pe26)}x / ${fmt(x.pe27)}x / ${fmt(x.pe28)}x</p><p class="sub">首次低于30x：${x.digestYear||'28E仍未消化'}；消化分 ${fmt(x.digestScore)}。估值分=50%估值分位+50%利润消化；源表仅有年度EPS，不推算月份。</p></div><div class="panel" style="padding:13px"><b>周度上修与连续性加分</b><p class="sub">27E EPS较上周 <b class="${x.epsRev>0?'up':'down'}">${signed(x.epsRev)}%</b>；尾部连续周度上修 ${x.epsStreak||0} 次 → 盈利分加分 +${fmt(x.profitBonus,0)}（连续≥2次+3分、3次+5分）。</p><p class="sub">27E ROE较上周 <b class="${x.roeRev>0?'up':'down'}">${signed(x.roeRev)}pct</b>；尾部连续周度上修 ${x.roeStreak||0} 次 → ROE分加分 +${fmt(x.roeBonus,0)}。</p></div><div class="panel" style="padding:13px"><b>2026Q3公募持仓拥挤度</b><p class="sub">持有基金 ${fmt(x.fundCount,0)}只；公募A股配置占比 ${fmt(x.fundWeightA,3)}%；流通市值占比 ${fmt(x.marketCapPct,3)}%</p><p class="sub">公募超配 <b class="${x.overweight>0?'up':'down'}">${signed(x.overweight,3)}pct</b>＝配置占比－流通市值占比；占流通股 ${fmt(x.freeFloat,2)}%</p><p class="sub">四项全A分位：超配 ${fmt(x.overweightScore)} × 40%＋持有基金数 ${fmt(x.fundCountScore)} × 20%＋配置占比 ${fmt(x.fundWeightAScore)} × 20%＋占流通股比例 ${fmt(x.freeFloatScore)} × 20%。</p><p class="sub">较26Q2：持有基金数 ${fmt(x.prevFundCount,0)} → ${fmt(x.fundCount,0)}只；配置 ${signed(x.fundWeightChange,3)}pct；超配 ${signed(x.overweightChange,3)}pct；拥挤度 ${signed(x.crowdChange)}（26Q2为 ${fmt(x.prevCrowdRaw)}）。</p><p class="sub">拥挤度 ${fmt(x.crowdRaw)}（${x.crowdRisk}）；安全得分 ${fmt(x.crowdScore)}＝100－拥挤度。</p></div><h3>ROE周期路径（%）</h3><div class="miniChart">${roeChart(x)}</div><div class="panel" style="padding:13px"><b>风险检查</b><p>红利：${tag(x.divStatus,x.divPass?'green':'amber')}　27E股息率 ${fmt(x.yield27,2)}%</p><p>OCF/DPS：${x.coveragePass===null?'待补':fmt(x.coverage,0)+'%'}；分红：${esc(x.stable||'待补')}</p><p>解禁：${x.unlockDate||'无日期'}；比例 ${fmt(x.unlockRatio,2)}%；金额 ${fmt(x.unlockAmount,1)}亿元</p></div>`;$('drawer').classList.add('open');$('overlay').classList.add('open')}
+function openStock(code){const x=DATA.stocks.find(s=>s.code===code);if(!x)return;$('drawer').innerHTML=`<button class="close" onclick="closeDrawer()">×</button><div class="eyebrow" style="color:#748094">STOCK SCORE</div><h2>${esc(x.name)} <span class="sub">${x.code}</span></h2><div>${tag(x.cycle,'blue')} ${tag(x.digestLabel,x.digestRisk==='低'?'green':'amber')} ${tag('拥挤'+x.crowdRisk,x.crowdRaw>=60?'amber':'blue')} ${x.recentIPO?tag('上市未满一年 '+x.listingDate,'amber'):''}</div><div class="detailGrid"><div class="card"><div class="label">综合分</div><div class="metric up">${fmt(x.totalScore)}</div></div><div class="card"><div class="label">估值分位</div><div class="metric">${fmt(x.valPct)}%</div></div><div class="card"><div class="label">27E PE</div><div class="metric">${fmt(x.pe27)}x</div></div><div class="card"><div class="label">28E PE</div><div class="metric">${fmt(x.pe28)}x</div></div></div>${dimensions(x)}<div class="panel" style="padding:13px"><b>利润消化路径</b><p class="sub">26E / 27E / 28E PE：${fmt(x.pe26)}x / ${fmt(x.pe27)}x / ${fmt(x.pe28)}x</p><p class="sub">首次低于30x：${x.digestYear||'28E仍未消化'}；消化分 ${fmt(x.digestScore)}。估值分=50%估值分位+50%利润消化；源表仅有年度EPS，不推算月份。</p></div><div class="panel" style="padding:13px"><b>周度上修与连续性加分</b><p class="sub">27E EPS较上周 <b class="${x.epsRev>0?'up':'down'}">${signed(x.epsRev)}%</b>；尾部连续周度上修 ${x.epsStreak||0} 次 → 盈利分加分 +${fmt(x.profitBonus,0)}（连续≥2次+3分、3次+5分）。</p><p class="sub">周度上修加分自2026-12-07起仅适用盈利动能分，盈利质量分不再计入。</p></div><div class="panel" style="padding:13px"><b>盈利质量分解 · ${fmt(x.roeScore)}分</b><p class="sub">27E ROE ${fmt(x.roe27)}%；较2021—2025实际年度均值 <b class="${(x.roeZ||0)>0?'up':'down'}">${x.roeZ!=null?signed(x.roeZ,2)+'σ':'—'}</b>（得分 ${fmt(x.roeZScore)}）×60%＋${x.covKind}/分红覆盖 ${fmt(x.covKind==='FCF'?x.fcfDiv:x.ocfDiv,1)}x（得分 ${fmt(x.covKind==='FCF'?x.fcfDivScore:x.ocfDivScore)}）×40%。</p><p class="sub">${x.covKind}/分红＝TTM经营现金流${x.covKind==='FCF'?'−购建固定资产等资本开支':''}÷分红总额（25年DPS×总股本）；FCF缺失回退OCF，分红为0或缺失计中性50。</p></div><div class="panel" style="padding:13px"><b>长期底部分解 · ${fmt(x.priceScore)}分</b><p class="sub">历史最高点 ${x.peakDate||'—'}；牛市记忆 <b class="${x.bullTop?'up':''}">${x.bullTop?'是（100分）':'否（0分）'}</b> ×40%＋距高点回撤 ${x.drawdown!=null?fmt(x.drawdown,2)+'%':'—'}（得分 ${fmt(x.drawdownScore)}）×20%＋近5年收益 ${x.ret5y!=null?signed(x.ret5y)+'%':'—'}（得分 ${fmt(x.ret5yScore)}）×20%＋924以来 ${signed(x.since924)}%（得分 ${fmt(x.since924Score)}）×20%。</p><p class="sub">牛市记忆=前复权月线最高收盘价落在2015/2018H1/2021牛市窗口；近5年收益上市不足5年计中性50。</p></div><div class="panel" style="padding:13px"><b>2026Q3拥挤度</b><p class="sub">持有基金 ${fmt(x.fundCount,0)}只；公募A股配置占比 ${fmt(x.fundWeightA,3)}%；流通市值占比 ${fmt(x.marketCapPct,3)}%</p><p class="sub">公募超配 <b class="${x.overweight>0?'up':'down'}">${signed(x.overweight,3)}pct</b>＝配置占比－流通市值占比；占流通股 ${fmt(x.freeFloat,2)}%</p><p class="sub">四因子（全A分位加权）：超配z值 ${x.owZ!=null?signed(x.owZ,2)+'σ':'—'} × 40%＋峰值回撤 ${x.peakDrop!=null?fmt(x.peakDrop,2):'—'}pp × 20%＋日均换手率 ${x.turnover3m!=null?fmt(x.turnover3m,2)+'%':'—'} × 20%＋历史持仓峰值 ${x.peakShare!=null?fmt(x.peakShare,2)+'%':'—'} × 20%。</p><p class="sub">较26Q2：持有基金数 ${fmt(x.prevFundCount,0)} → ${fmt(x.fundCount,0)}只；配置 ${signed(x.fundWeightChange,3)}pct；超配 ${signed(x.overweightChange,3)}pct；拥挤度 ${signed(x.crowdChange)}（26Q2为 ${fmt(x.prevCrowdRaw)}）。</p><p class="sub">拥挤度 ${fmt(x.crowdRaw)}（${x.crowdRisk}）；安全得分 ${fmt(x.crowdScore)}＝100－拥挤度。</p></div><h3>ROE周期路径（%）</h3><div class="miniChart">${roeChart(x)}</div><div class="panel" style="padding:13px"><b>风险检查</b><p>红利：${tag(x.divStatus,x.divPass?'green':'amber')}　27E股息率 ${fmt(x.yield27,2)}%</p><p>分红覆盖(FCF/OCF)：${x.coveragePass===null?'待补':fmt(x.coverageEff,0)+'%'}；分红：${esc(x.stable||'待补')}</p><p>解禁：${x.unlockDate||'无日期'}；比例 ${fmt(x.unlockRatio,2)}%；金额 ${fmt(x.unlockAmount,1)}亿元</p></div>`;$('drawer').classList.add('open');$('overlay').classList.add('open')}
 function closeDrawer(){$('drawer').classList.remove('open');$('overlay').classList.remove('open')}
 function csvDownload(name,rows){let csv='\ufeff'+rows.map(r=>r.map(v=>'"'+String(v??'').replace(/"/g,'""')+'"').join(',')).join('\n'),a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));a.download=name;a.click();URL.revokeObjectURL(a.href)}
-function exportStocks(){csvDownload('个股性价比评分_20261113.csv',[['代码','简称','行业','总市值(亿元)','上市日期','上市未满一年','综合分','价格分','盈利分','盈利加分','EPS连续上修(次)','ROE分','ROE加分','ROE连续上修(次)','EPS周度上修(%)','27E EPS较上周(元)','估值分','公募拥挤度','26Q2拥挤度','拥挤度环比','拥挤风险','公募配置环比(pct)','公募超配环比(pct)','持有基金数','公募原口径持仓权重','公募A股配置占比','流通市值占比','公募超配(pct)','流通股持仓占比','估值法','估值分位','利润消化','消化分','26PE','27PE','28PE','红利状态','解禁日期','解禁比例','解禁金额(亿元)'],...currentStocks.map(x=>[x.code,x.name,x.industry,fmt(x.marketCap),x.listingDate,x.recentIPO?'是':'否',fmt(x.totalScore),fmt(x.priceScore),fmt(x.profitScore),fmt(x.profitBonus,0),x.epsStreak||0,fmt(x.roeScore),fmt(x.roeBonus,0),x.roeStreak||0,signed(x.epsRev),fmt(x.eps27,3),fmt(x.valuationScore),fmt(x.crowdRaw),fmt(x.prevCrowdRaw),fmt(x.crowdChange),x.crowdRisk,fmt(x.fundWeightChange),fmt(x.overweightChange),fmt(x.fundCount),fmt(x.fundWeight),fmt(x.fundWeightA),fmt(x.marketCapPct),fmt(x.overweight),fmt(x.freeFloat),x.method,fmt(x.valPct),x.digestLabel,fmt(x.digestScore),fmt(x.pe26),fmt(x.pe27),fmt(x.pe28),x.divStatus,x.unlockDate,fmt(x.unlockRatio),fmt(x.unlockAmount)])])}
-function exportIndustries(){csvDownload('行业性价比评分_20261113.csv',[['行业','代码','综合分','价格分','盈利分','盈利加分','EPS连续上修(次)','ROE分','ROE加分','ROE连续上修(次)','EPS周度上修(%)','估值分','公募拥挤度','26Q2拥挤度','拥挤度环比','拥挤风险','公募配置环比(pct)','公募超配环比(pct)','公募A股配置占比','流通市值占比','公募超配(pct)','超配得分','历史分位(2010以来)','当前仓位%(周报)','930以来主动(pct)','估值法','估值分位','ROE周期'],...filteredIndustries().map(x=>[x.name,x.code,fmt(x.totalScore),fmt(x.priceScore),fmt(x.profitScore),fmt(x.profitBonus,0),x.epsStreak||0,fmt(x.roeScore),fmt(x.roeBonus,0),x.roeStreak||0,signed(x.epsRev),fmt(x.valuationScore),fmt(x.crowdRaw),fmt(x.prevCrowdRaw),fmt(x.crowdChange),x.crowdRisk,fmt(x.fundWeightChange),fmt(x.overweightChange),fmt(x.fundWeightA),fmt(x.marketCapPct),fmt(x.overweight),fmt(x.overweightScore),fmt(x.histPct),x.posCurrent!=null?fmt(x.posCurrent,2):'',x.posActive!=null?signed(x.posActive):'',x.method,fmt(x.valPct),x.cycle])])}
+function exportStocks(){csvDownload('个股性价比评分_20261113.csv',[['代码','简称','行业','总市值(亿元)','上市日期','上市未满一年','综合分','价格分','牛市见顶日','距高点回撤(%)','近5年收益(%)','盈利分','盈利加分','EPS连续上修(次)','盈利质量分','ROE z(σ)','FCF/分红(x)','OCF/分红(x)','EPS周度上修(%)','27E EPS较上周(元)','估值分','拥挤度','26Q2拥挤度','拥挤度环比','拥挤风险','公募配置环比(pct)','公募超配环比(pct)','持有基金数','公募原口径持仓权重','公募A股配置占比','流通市值占比','公募超配(pct)','超配z值(σ)','峰值回撤(pp)','日均换手率(%)','历史持仓峰值(%)','PE分位','PB分位','利润消化分','净利为正年数(近7年)','净利CV','26PE','27PE','28PE','红利状态','解禁日期','解禁比例','解禁金额(亿元)'],...currentStocks.map(x=>[x.code,x.name,x.industry,fmt(x.marketCap),x.listingDate,x.recentIPO?'是':'否',fmt(x.totalScore),fmt(x.priceScore),x.peakDate||'',x.drawdown!=null?fmt(x.drawdown,2):'',x.ret5y!=null?signed(x.ret5y):'',fmt(x.profitScore),fmt(x.profitBonus,0),x.epsStreak||0,fmt(x.roeScore),signed(x.roeZ,2),x.fcfDiv!=null?fmt(x.fcfDiv,1):'',x.ocfDiv!=null?fmt(x.ocfDiv,1):'',signed(x.epsRev),fmt(x.eps27,3),fmt(x.valuationScore),fmt(x.crowdRaw),fmt(x.prevCrowdRaw),fmt(x.crowdChange),x.crowdRisk,fmt(x.fundWeightChange),fmt(x.overweightChange),fmt(x.fundCount),fmt(x.fundWeight),fmt(x.fundWeightA),fmt(x.marketCapPct),fmt(x.overweight),signed(x.owZ,2),fmt(x.peakDrop,2),fmt(x.turnover3m,2),fmt(x.peakShare,2),fmt(x.pePct),fmt(x.pbPct),fmt(x.digestScore),x.npPosYears!=null?x.npPosYears:'',x.npCv!=null?fmt(x.npCv,2):'',fmt(x.pe26),fmt(x.pe27),fmt(x.pe28),x.divStatus,x.unlockDate,fmt(x.unlockRatio),fmt(x.unlockAmount)])])}
+function exportIndustries(){csvDownload('行业性价比评分_20261113.csv',[['行业','代码','综合分','价格分','牛市记忆占比(%)','距高点回撤(%)','近5年收益(%)','盈利分','盈利加分','EPS连续上修(次)','盈利质量分','ROE z(σ)','FCF/分红(x)','OCF/分红(x)','EPS周度上修(%)','估值分','拥挤度','26Q2拥挤度','拥挤度环比','拥挤风险','公募配置环比(pct)','公募超配环比(pct)','公募A股配置占比','流通市值占比','公募超配(pct)','超配z值(σ)','峰值回撤(pp)','日均换手率(%)','持仓配置峰值(%)','当前仓位%(周报)','最新测算超配pct(周报口径)','Q4以来超配变化pct(主动)','估值法','估值分位','ROE周期'],...filteredIndustries().map(x=>[x.name,x.code,fmt(x.totalScore),fmt(x.priceScore),fmt(x.bullTop,1),x.drawdown!=null?fmt(x.drawdown,2):'',x.ret5y!=null?signed(x.ret5y):'',fmt(x.profitScore),fmt(x.profitBonus,0),x.epsStreak||0,fmt(x.roeScore),signed(x.roeZ,2),x.fcfDiv!=null?fmt(x.fcfDiv,1):'',x.ocfDiv!=null?fmt(x.ocfDiv,1):'',signed(x.epsRev),fmt(x.valuationScore),fmt(x.crowdRaw),fmt(x.prevCrowdRaw),fmt(x.crowdChange),x.crowdRisk,fmt(x.fundWeightChange),fmt(x.overweightChange),fmt(x.fundWeightA),fmt(x.marketCapPct),fmt(x.overweight),signed(x.owZ,2),fmt(x.peakDrop,2),fmt(x.turnover3m,2),fmt(x.peakShare,2),x.posCurrent!=null?fmt(x.posCurrent,2):'',x.posOW!=null?signed(x.posOW):'',x.posQ4!=null?signed(x.posQ4)+'('+signed(x.posActive)+')':'',x.method,fmt(x.valPct),x.cycle])])}
 init();</script></body></html>'''
 # 模板日期令牌：全部由 ASOF/源文件名/posweek 文件名派生，换数据源无需手改
 _posweek_s = POS_WEEK_SOURCE.stem.replace("posweek_", "")
 _posweek_s = f"{_posweek_s[:4]}-{_posweek_s[4:6]}-{_posweek_s[6:]}"
 _cutoff_s = (ASOF.replace(year=ASOF.year - 1)).strftime("%Y-%m-%d")
 _unlock_s = add_two_months(ASOF).strftime("%Y-%m-%d")
+_asof_c = ASOF.strftime("%Y%m%d")
 HTML = (HTML
-    .replace("行业性价比评分_20261113.csv", f"行业性价比评分_{ASOF.strftime('%Y%m%d')}.csv")
+    .replace("行业性价比评分_20261113.csv", f"行业性价比评分_{_asof_c}.csv")
+    .replace("个股性价比评分_20261113.csv", f"个股性价比评分_{_asof_c}.csv")
+    .replace("红利资产池_20261120.csv", f"红利资产池_{_asof_c}.csv")
+    .replace("TOP50组合_20261113.csv", f"TOP50组合_{_asof_c}.csv")
     .replace("公募基金行业仓位周报2026-11-13", f"公募基金行业仓位周报{_posweek_s}")
     .replace("公募基金行业仓位周报（2026-11-13）", f"公募基金行业仓位周报（{_posweek_s}）")
+    .replace("多维数据比较1120.xlsx", SOURCE.name)
     .replace("多维数据比较1113.xlsx", SOURCE.name)
     .replace("2026-11-13", _asof_s)
     .replace("2025-11-13", _cutoff_s)
     .replace("2027-01-02", _unlock_s))
-assert "2026-11-13" not in HTML and "2025-11-13" not in HTML and "1113.xlsx" not in HTML
+assert "2026-11-13" not in HTML and "2025-11-13" not in HTML and "20261113" not in HTML and "20261120" not in HTML and "2026-11-20" not in HTML and "1113.xlsx" not in HTML
 OUTPUT.write_text(HTML.replace("__DATA__", DATA_JSON).replace("__SUMMARY__", SUMMARY_JSON), encoding="utf-8")
 print(json.dumps(summary, ensure_ascii=False, indent=2))
 print(OUTPUT)
