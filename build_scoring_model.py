@@ -7,13 +7,13 @@ from datetime import datetime
 from pathlib import Path
 import openpyxl
 
-SOURCE = Path(r"C:/Users/Owner/Desktop/多维数据比较1211.xlsx")  # 源表文件名1211，数据截面cell(1,1)=2026-12-11
+SOURCE = Path(r"C:/Users/Owner/Desktop/多维数据比较1218.xlsx")  # 源表文件名1218，数据截面cell(1,1)=2026-12-18
 HOLDINGS_Q3_SOURCE = Path(r"C:/Users/Owner/Desktop/周报/重仓持股26Q3.xlsx")
 HOLDINGS_Q2_SOURCE = Path(r"C:/Users/Owner/Desktop/每周更新/二季度机构重仓股持仓汇总.xlsx")  # 原重仓持股26Q2.xlsx已删除，此为同源替代（2026二季，表头结构一致）
 HOLDINGS_DATABASE = Path(r"C:/Users/Owner/Desktop/周报/主动偏股基金数据库_2026Q3.xlsx")
 RECENT_IPO_SOURCE = Path(r"C:/Users/Owner/WorkBuddy/2026-10-26-13-16-06/recent_ipos_20261209.csv")
-OUTPUT = Path(r"C:/Users/Owner/Desktop/周报/行业比较与个股筛选模型_20261211.html")
-ASOF = datetime(2026, 12, 11)
+OUTPUT = Path(r"C:/Users/Owner/Desktop/周报/行业比较与个股筛选模型_20261218.html")
+ASOF = datetime(2026, 12, 18)
 PB_INDUSTRIES = {"银行", "非银金融", "房地产"}
 
 
@@ -227,7 +227,7 @@ print(f"[cap-filter] 总市值≥50亿：{_cap_before}→{len(stocks)}只（剔�
 # 40%牛市记忆（前复权月线最高点落在2015/2018H1/2021牛市窗口）+20%距历史高点回撤（越深越好）
 # +20%近5年复权累计收益（越低越好，上市不足5年计中性50）+20%924以来涨跌幅（仅负收益计跌幅分位）
 # 数据源：东方财富/腾讯公开行情（前复权；北交所不复权日线），月收盘价截至数据截面日
-BOTTOM_CACHE = Path(__file__).parent / "bottomprice_20261211.csv"
+BOTTOM_CACHE = Path(__file__).parent / "bottomprice_20261218.csv"
 bottom_map = {}
 with BOTTOM_CACHE.open("r", encoding="utf-8-sig", newline="") as f:
     for row in csv.DictReader(f):
@@ -247,7 +247,7 @@ print(f"[bottom] 行情覆盖缺失（计中性）{_bottom_miss}只")
 # ---------- 盈利质量：ROE历史位置(60%) + 现金分红覆盖(40%)（2026-12-07用户指定，未经回测）----------
 # 覆盖 = TTM经营现金流(FCF=OCF−购建固定资产等资本开支) ÷ 分红总额（25年DPS×总股本，总股本=总市值/股价）
 # 数据源：东方财富 F10 现金流量表（G/B/I/S 专用报表回落），TTM=本期累计+上年年报−上年同期累计
-OCF_CACHE = Path(__file__).parent / "ocf_fcf_20261211.csv"
+OCF_CACHE = Path(__file__).parent / "ocf_fcf_20261218.csv"
 ocf_map = {}
 with OCF_CACHE.open("r", encoding="utf-8-sig", newline="") as f:
     for row in csv.DictReader(f):
@@ -272,7 +272,7 @@ print(f"[quality] OCF/分红覆盖缺失{_ocf_miss}只、FCF/分红覆盖缺失{
 
 # ---------- 盈利稳定性（2026-12-07用户指定，未经回测）：近7年净利润为正年数 + 变异系数 ----------
 # 数据源：东方财富F10利润表（G/B/I/S回落），2019-2025年报归母净利润；年数<4计中性
-NP_CACHE = Path(__file__).parent / "np_hist_20261211.csv"
+NP_CACHE = Path(__file__).parent / "np_hist_20261218.csv"
 np_map = {}
 with NP_CACHE.open("r", encoding="utf-8-sig", newline="") as f:
     for row in csv.DictReader(f):
@@ -470,7 +470,7 @@ def _peak_drop(pts, cur):
     return max(pts) - cur
 
 
-TURNOVER_CACHE = Path(__file__).parent / "turnover_20261211.csv"
+TURNOVER_CACHE = Path(__file__).parent / "turnover_20261218.csv"
 turnover_map = {}
 with TURNOVER_CACHE.open("r", encoding="utf-8-sig", newline="") as f:
     for row in csv.DictReader(f):
@@ -522,7 +522,7 @@ industry_turnover = {k: ind_amt[k] / ind_mcap[k] * 100 for k in ind_amt if ind_m
 
 # 仓位周报动态数据（来源：公募基金仓位周报2026-12-11，占已披露A股前十大重仓股市值比例；主动变化为模型估算）
 # 2026-12-13用户指定：一级行业拥挤度的"当前仓位"锚点改用周报最新测算仓位（勾稽验证：周报current−oct_total≡26Q3重仓披露配置，偏差全部为0，同口径可直接拼接）
-POS_WEEK_SOURCE = Path(__file__).parent / "posweek_20261211.json"
+POS_WEEK_SOURCE = Path(__file__).parent / "posweek_20261218.json"
 pos_week = {}
 if POS_WEEK_SOURCE.exists():
     import json as _json
